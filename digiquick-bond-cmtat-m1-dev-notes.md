@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`
 - 分支：`v2/feature/m1-vault-foundation`（從 `origin/v2/develop` 開，基準 `fa9169a`，已含 M0）
-- Commit：`93b532d feat: add cold-wallet (Aegis vault) building blocks`
+- Commit：`93b532d feat: add cold-wallet (Aegis vault) building blocks`、`3e758e8 fix: keep webhook-confirmed statuses and used-up referenceIds`（review 修正，見第 4 節）
 - PR：[digiquick-api#53](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/53)，base `v2/develop`
-- 狀態：PR 已開，等待 CI、review 與合併
+- 狀態：第一輪 review 的兩個問題已修正，CI 通過，等待 reviewer 重新檢查與合併
 
 M1 估算 22 人天（後端 20、admin 2）。後端各項都已完成；admin 例外佇列頁面還沒做，後端 GraphQL 已備好：
 
@@ -99,16 +99,17 @@ core/vault/
 | `cmtat-token:{cmtatTokenId}` | allowlist、mint、burn、burn-and-mint、提領 |
 | `wallet:{walletId}` | 加入提領白名單（避免 `WALLET_LOCKED_BY_PENDING_UPDATE`） |
 
-指南 §7.6 只要求「同一個錢包」依序，這裡改成「同一檔代幣」依序，比較保守、也比較簡單；搭配每批 20 個對象，速度應該夠。見第 5 節待決定。
+指南 §7.6 只要求「同一個錢包」依序，這裡改成「同一檔代幣」依序，比較保守、也比較簡單；搭配每批 20 個對象，速度應該夠。見第 6 節待決定。
 
 ### 錯誤處理與例外佇列（改動說明 §7.4）
 
 | 情況 | 處理 |
 | --- | --- |
+| 送出後拿到錯誤，但 webhook 已經回報過狀態 | 回應已過時，只記 log，不改狀態（下面各列的錯誤處理都只在請求還是 `QUEUED` 時套用） |
 | `retryable: true`、429、連線錯誤、401 | 留在 `QUEUED`，指數退避（5 秒起、最多 10 分鐘）或依 `Retry-After`，同一個 referenceId。連續 20 次 → 例外 `RETRY_EXHAUSTED` |
-| `409 DUPLICATE_REQUEST` | 取 `data.result` 當作第一次的回應；第一次是 422 時視為被拒 |
+| `409 DUPLICATE_REQUEST` | 取 `data.result` 當作第一次的回應；第一次是 422 時視為被拒，錯誤代碼用第一次的，並標為 referenceId 已消耗 |
 | `409 REQUEST_STATE_UNKNOWN`、`502 KV_UNAVAILABLE`、`500` | `STATE_UNKNOWN` + 例外；只輪詢、不換 referenceId。查到結果後例外自動關閉；查到 404（Aegis 沒有紀錄）改回 `QUEUED` 用同一個 referenceId 重送 |
-| `400`、`422`、`403`、`404`、`REFERENCE_ID_CONFLICT` 等 | `SUBMISSION_REJECTED` + 例外 |
+| `400`、`422`、`403`、`404`、`REFERENCE_ID_CONFLICT` 等 | `SUBMISSION_REJECTED` + 例外。422 與 409 的拒絕記 `lastError.referenceIdConsumed = true` |
 | `REJECTED` 且 `TECHNICAL_RETRY`；`FAILED` 且 `REQUEST_ABANDONED` | **自動**用新的 referenceId（`<原 referenceId>-r1`、`-r2`…）重送，舊的記 `supersededById` |
 | 一般審核拒絕 | 例外 `AEGIS_REJECTED`，不自動重送 |
 | 其他 `FAILED` | 例外 `EXECUTION_FAILED` |
@@ -119,7 +120,7 @@ admin GraphQL（給之後的例外佇列頁面）：
 | | 權限 | 說明 |
 | --- | --- | --- |
 | `vaultRequests(exceptionStatus, status, businessIntentId, offset, limit)` | `VIEW_WALLETS` | `exceptionStatus: OPEN` 就是例外佇列 |
-| `retryVaultRequest(id, newReference, note)` | `MANAGE_WALLETS` | `newReference: false` 同一個 referenceId 重送（重試次數用完，或 Aegis 沒有記錄的拒絕；422 不行）；`true` 換新的 referenceId 重送（只限 `SUBMISSION_REJECTED`、`REJECTED`、`FAILED`，`STATE_UNKNOWN`、`TIMEOUT` 不行） |
+| `retryVaultRequest(id, newReference, note)` | `MANAGE_WALLETS` | `newReference: false` 同一個 referenceId 重送（只限重試次數用完，或 Aegis 沒有記錄的拒絕如 400、403、404；422 和所有 409 拒絕都不行）；`true` 換新的 referenceId 重送（只限 `SUBMISSION_REJECTED`、`REJECTED`、`FAILED`，`STATE_UNKNOWN`、`TIMEOUT` 不行） |
 | `resolveVaultRequestException(id, note, cancel)` | `MANAGE_WALLETS` | 關閉例外；`cancel: true` 取消 Aegis 還沒受理的請求，排在後面的請求繼續送 |
 
 `api.graphql` 只加上這次新增的型別。repo 裡的 `api.graphql` 已經落後程式碼很多（缺 accounts receivable、carbon credit、hydropower 等），整份重新產生會多出約 400 行無關的差異，所以沒有一起更新。前端 codegen 讀的是已部署的 dev API，不受影響。
@@ -145,9 +146,9 @@ admin GraphQL（給之後的例外佇列頁面）：
 
 | 項目 | 結果 |
 | --- | --- |
-| `yarn test` | 10 suites、76 tests 全過（新增 64 個單元測試）；整合測試預設跳過 |
-| 整合測試（真的 Postgres + mock server） | 8 個情境全過：發行方開戶（客戶申請 → 4 個錢包，經 webhook）、重複與較舊的 webhook、同一 queueKey 依序送出、一般拒絕進例外佇列與 admin 重送／關閉、`TECHNICAL_RETRY` 自動換 referenceId、retryable 故障後同一 referenceId 重送、`KV_UNAVAILABLE` → 輪詢 → Aegis 連結後恢復、送出被拒後 admin 取消 |
-| 整合測試＋亂序與重複送達 | mock 設 `MOCK_WEBHOOK_JITTER_MS=400`、`MOCK_WEBHOOK_DUPLICATE_RATE=0.5`，連跑兩次全過 |
+| `yarn test` | 10 suites、85 tests 全過（新增 73 個單元測試，含 review 修正的 9 個）；整合測試預設跳過 |
+| 整合測試（真的 Postgres + mock server） | 10 個情境全過（第 4 節的 2 個回歸情境在內）：發行方開戶（客戶申請 → 4 個錢包，經 webhook）、重複與較舊的 webhook、同一 queueKey 依序送出、一般拒絕進例外佇列與 admin 重送／關閉、`TECHNICAL_RETRY` 自動換 referenceId、retryable 故障後同一 referenceId 重送、`KV_UNAVAILABLE` → 輪詢 → Aegis 連結後恢復、送出被拒後 admin 取消 |
+| 整合測試＋亂序與重複送達 | mock 設 `MOCK_WEBHOOK_JITTER_MS=400`、`MOCK_WEBHOOK_DUPLICATE_RATE=0.5`，全過（review 修正後再跑一次也通過） |
 | 實際啟動 main（Node 16） | `/aegis-vault/webhook` 有註冊；錯誤或缺少簽章回 401；mock 對真的 main 送 webhook，請求與意圖都推進到 `COMPLETED`，`lastSeq` 與 `VaultCallbacks` 正確；`vaultRequests` 未登入回 Unauthorized |
 | `yarn build main`、`yarn build listener` | 成功 |
 | `yarn lint`、`tsc --noEmit` | 通過 |
@@ -169,15 +170,32 @@ yarn test core/vault/test
 - 本機 Node 26 無法啟動 main：`jsonwebtoken` 依賴的 `buffer-equal-constant-time` 用到 Node 26 移除的 `SlowBuffer`。這是既有問題，CI 與正式環境用 Node 16 不受影響；本次用 Node 16 啟動驗證。
 - 第一次在空資料庫啟動 main 時，建立 super admin 後寄信失敗（Mailgun 401）會讓整個 process 結束（未處理的 rejection）。這也是既有問題，跟本次無關。
 
-## 4. 環境變數與 migration
+## 4. Review 修正
+
+第一輪 review（PR #53）在隔離的 PostgreSQL 測試中找到兩個問題，暫緩合併。修正在 commit `3e758e8`。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| 高：較晚的 HTTP 錯誤覆寫 webhook 已確認的完成狀態。webhook 先把請求標成 `COMPLETED`，送出端稍後收到 500，又把請求改成 `STATE_UNKNOWN`、意圖改成 `ATTENTION_REQUIRED`，`isFinal` 卻還是 true | 送出結果的處理沒有檢查請求目前的狀態，錯誤回應一律套用 | 錯誤回應只在請求還是 `QUEUED` 時才套用（`submissionOutcomeApplies`）。webhook 已回報狀態後，過時的回應只記 log。成功的回應仍經過 `shouldApplyView`，不會倒退 |
+| 中：管理端允許重送已被 Aegis 消耗的 referenceId | 422 包在 409 `DUPLICATE_REQUEST` 裡回報時，錯誤保留外層的 409，代碼卻換成內層的 422 代碼，所以「422 不行」與「`DUPLICATE_REQUEST` 不行」兩個檢查都沒擋到，`newReference: false` 把同一個 ID 重新排入佇列 | 錯誤資訊加 `referenceIdConsumed`（422、`REFERENCE_ID_CONFLICT`、包在 `DUPLICATE_REQUEST` 裡的拒絕都標為 true）。同一個 referenceId 重送改由 `canResendSameReference` 判斷，已消耗的和所有 409 拒絕都拒絕。換新的 referenceId 重送不受影響 |
+
+回歸測試：
+
+- 先寫測試，在舊程式上確認失敗，再修正：
+  - 整合測試「webhook 已完成、送出回應卻是 500」：舊程式上請求變成 `STATE_UNKNOWN` 並開了例外，跟 review 描述的一樣。
+  - 整合測試「第一次的 422 回應遺失，重送時拿到包著 422 的 `DUPLICATE_REQUEST`」：舊程式沒有標記 referenceId 已消耗。
+- 單元測試：`submissionOutcomeApplies` 與 `canResendSameReference` 的各種狀態與錯誤組合，以及 `referenceIdConsumed` 的標記。
+- 修正後：`yarn test` 85 個、整合測試 10 個（含亂序與重複送達）、`yarn build main`、`yarn build listener`、`yarn lint`、PR CI 都通過。
+
+## 5. 環境變數與 migration
 
 - 環境變數：新增 6 個，全部選填（見第 2 節）。dev／stg 要開始接 mock 或 Aegis 時再設定。
 - 資料庫 migration：`1789000001000-CreateVaultTables`，新增 3 張表，不改既有資料表，不需要手動處理。app 啟動時自動執行（`migrationsRun: true`）。
 - 前端：admin 例外佇列頁面另外做（codegen 要等這個 PR 部署到 dev）。
 
-## 5. 待決定與後續
+## 6. 待決定與後續
 
-- [ ] PR #53 指定 reviewer。簽章、webhook 驗證、去重與 seq 規則要人逐行審（AI 開發評估的要求），建議找熟悉 Nest／TypeORM 的同事。
+- [ ] PR #53 請 reviewer 重新檢查第 4 節的修正。簽章、webhook 驗證、去重與 seq 規則要人逐行審（AI 開發評估的要求），建議找熟悉 Nest／TypeORM 的同事。
 - [ ] **`TECHNICAL_RETRY`、`REQUEST_ABANDONED` 自動重送**：指南說這兩種「可以」用新的 referenceId 重送，目前是自動。如果希望 mint、burn 也要人確認，可以改成進例外佇列，讓 admin 按 `retryVaultRequest(newReference: true)`。
 - [ ] **排隊粒度**：目前同一檔代幣的代幣異動全部依序。如果交割期間要同時對很多投資人分批 mint 而且太慢，可以改成依錢包排隊（一筆請求可能有多個錢包，要改成多個鍵）。
 - [ ] **權限**：例外佇列暫用 `VIEW_WALLETS`／`MANAGE_WALLETS`，避免在 M1 改 `AdminAction` enum 與 migration。M11 權限時再決定是否新增專用權限。
