@@ -1,0 +1,188 @@
+# DigiQuick bond 冷錢包 CMTAT：M1 冷錢包基礎元件開發紀錄
+
+- 日期：2026-11-30
+- 依據：[開發功能與工時估算](digiquick-bond-cmtat-dev-estimate.html) 的 M1、[整體改動說明](digiquick-bond-cmtat-vault-changes.md) 第 7、7.3、7.4、8 節、[串接指南 v0.7](digiquick-integration-guide-v0.7.md)
+- 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
+- Repo：`digiquick-api`
+- 分支：`v2/feature/m1-vault-foundation`（從 `origin/v2/develop` 開，基準 `fa9169a`，已含 M0）
+- Commit：`93b532d feat: add cold-wallet (Aegis vault) building blocks`
+- PR：[digiquick-api#53](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/53)，base `v2/develop`
+- 狀態：PR 已開，等待 CI、review 與合併
+
+M1 估算 22 人天（後端 20、admin 2）。後端各項都已完成；admin 例外佇列頁面還沒做，後端 GraphQL 已備好：
+
+| 項目 | 估算 | 結果 |
+| --- | --- | --- |
+| API client | 3 | 完成 |
+| 請求與意圖模型 | 3 | 完成 |
+| webhook endpoint | 2 | 完成 |
+| 對帳 cron | 2 | 完成（holders 與登記冊比對留到 M9） |
+| 排隊 | 2 | 完成 |
+| 錯誤處理與例外佇列 | 2 + admin 2 | 後端完成；admin 頁面未做 |
+| 冷錢包 mock server | 5 | 已存在（`mockserver` repo），本次只拿來測試，沒有改動 |
+| 設定 | 1 | 完成 |
+
+## 1. 架構
+
+新模組 `core/vault/`（別名 `@@vault/*`，tsconfig 與 jest 都已加）：
+
+```
+core/vault/
+  models/        純邏輯，沒有 I/O：狀態、錯誤分流、seq 規則、意圖狀態、請求 builder、設定
+  services/      vault-signer、rate-limiter、vault-api-client、vault-request-service、vault-webhook-service、cron-vault-reconcile
+  repositories/  VaultRequestRepo、BusinessIntentRepo、VaultCallbackRepo
+  controllers/   POST /aegis-vault/webhook
+  dto/、resolvers/  admin 例外佇列的 GraphQL
+  vault.module.ts               main、listener 共用
+  vault-api.module.ts           main：webhook 與 GraphQL
+  cron-vault-reconcile.module.ts  listener：對帳 cron
+```
+
+流程（改動說明第 7 節）：
+
+1. 業務模組呼叫 `VaultRequestService.createIntent()`，建立 `BusinessIntent` 和 1..N 筆 `VaultRequest`（狀態 `QUEUED`）。可以傳入既有的 `Transaction`，跟業務資料同一個交易建立，commit 後才送出。
+2. 送出：main 在建立後立刻在背景送；listener 的 cron 每分鐘補送。用 `UPDATE … FOR UPDATE SKIP LOCKED` 認領，main 與 listener 同時跑也不會重送。
+3. 結果從三個地方進來：送出的回應、webhook、輪詢。都經過同一個 `applyView()`，依 seq 與狀態順序決定要不要更新。
+4. 請求全部完成、且意圖已 sealed，意圖變 `COMPLETED`。commit 後發 `vault.request-changed`、`vault.intent-changed`（EventEmitter2），M3、M5 之後掛在這兩個事件上推進業務狀態。
+
+多步驟流程（例如發行方開戶：先申請客戶，拿到 `clientId` 才能建錢包）：建立時 `sealed: false`，收到客戶申請完成的事件後用 `appendRequests(intentId, specs, { seal: true })` 加上 4 個錢包。
+
+請求一律用 `VaultRequests.*` builder 建立（`clientRequest`、`createWallet`、`createWhitelistedWallet`、`addToWalletWhitelist`、`deployCmtat`、`cmtatCall`、`withdrawal`），路徑、`operationType`、排隊鍵都由 builder 決定，也會檢查 referenceId 格式（1–64 字元，英數字、`-`、`_`）和批次上限 20。
+
+## 2. 各元件
+
+### API client（`vault-api-client.ts`、`vault-signer.ts`）
+
+- 簽章照指南 §3.2：`apiKey + timestamp + nonce + pathWithQuery + METHOD + body`，RSA-PSS SHA-256、salt 32、Base64；path 含 query string。
+- body 存成送出時的**原始字串**（`VaultRequests.body` 是 `text`，不是 `jsonb`；jsonb 會重排 key）。同一個 referenceId 重試時原樣重送，每次換 nonce 和 timestamp。
+- 限流：每個 process 一個滑動視窗，預設每分鐘 60 次（main、listener 各 60，合計在 Aegis 的 120 內），可用 `AEGIS_VAULT_RATE_LIMIT_PER_MIN` 調整（1–120）。
+- 429：`Retry-After` 10 秒以內就地等待後重試（最多 2 次）；更長的交給排程依 `Retry-After` 延後。
+- HTTP 錯誤不丟例外，回傳狀態碼與 body 給 `classifySubmission()` 分流；連不上或逾時丟 `VaultTransportError`，當成可重試（同一個 referenceId 重送是安全的，指南 §6）。
+
+### 請求與意圖模型（3 張表，migration `1789000001000-CreateVaultTables`）
+
+| 表 | 重點欄位 |
+| --- | --- |
+| `BusinessIntents` | `type`、`subjectType`、`subjectId`、`status`（`IN_PROGRESS`、`ATTENTION_REQUIRED`、`COMPLETED`、`FAILED`）、`sealed`、`context` |
+| `VaultRequests` | `referenceId`（唯一）、`baseReferenceId`、`retryIndex`、`kind`、`operationType`、`cmtatAction`、`path`、`body`、`queueKey`、`status`、`isFinal`、`aegisRequestId`、`lastSeq`、`lastView`、`result`、`rejection`、`failure`、`lastError`、`attempts`、`nextAttemptAt`、`lockedUntil`、例外欄位、`retryOfId`／`supersededById` |
+| `VaultCallbacks` | `callbackId`（主鍵，去重）、`seq`、`eventType`、`referenceId`、`payload` |
+
+`VaultRequest.status` 是 Aegis 的六個狀態，加上 Aegis 受理前的本地狀態：`QUEUED`、`STATE_UNKNOWN`、`SUBMISSION_REJECTED`、`CANCELLED`。
+
+改動說明第 8 節的 `VaultClient`、`VaultWallet`、`CmtatToken` 屬於業務資料，分別在 M3（開戶）、M5（建立合約）加；`VaultOperationEvent` 在 M9 加。M1 的 webhook 已經把 Aegis 後台操作事件（referenceId 為 null）原樣存進 `VaultCallbacks`，M9 可以從這裡補處理。
+
+### webhook（`POST /aegis-vault/webhook`）
+
+- `main.ts` 在這個路徑掛 `express.raw()`，排在 Nest 的 JSON parser 之前，HMAC-SHA256 用原始 bytes 驗（`timingSafeEqual`）。簽章錯誤 401；沒設定 secret 時 503。
+- 同一個 DB 交易內：`INSERT callbackId … ON CONFLICT DO NOTHING`（已存在就是重複送達，直接回 200）→ `SELECT … FOR UPDATE` 鎖住請求 → 只有 `seq` 比 `lastSeq` 大才更新 → 重算意圖狀態。commit 成功才回 200，任何錯誤回 500，讓 Aegis 依退避重送。
+- seq 用 BigInt 比較。最終狀態不會被較晚 seq 的非最終狀態覆蓋（記錄 seq，但不改狀態並記 log）。
+- 送出的回應比 webhook 晚到時（沒有 seq），只在狀態往前推進時才套用，不會把 webhook 已推到 `COMPLETED` 的請求改回 `PENDING_AEGIS_REVIEW`。
+
+### 對帳 cron（listener）
+
+`VaultReconcileCron` 每分鐘（`VAULT_RECONCILE_CRON_TIME`）依序執行，任一步失敗不影響下一步，上一輪沒跑完就跳過：
+
+1. 送出到期的 `QUEUED` 請求（每輪最多 50 筆）。
+2. 輪詢還沒到最終狀態、5 分鐘內沒查過的請求（每輪 30 筆；客戶申請用 `GET /v1/client-requests/{ref}`，其他用 `GET /v1/requests/{ref}`）。
+3. `TIMEOUT` 超過 24 小時 → 進例外佇列（`TIMEOUT_TOO_LONG`），繼續輪詢。
+4. 列出 Aegis 標為 `FAILED` 的 webhook 派送，我們沒收到的請 Aegis 重送（每輪 10 筆）。
+
+只在 `AEGIS_VAULT_API_BASE_URL` 有設定時才註冊。holders 與登記冊比對要等 M9 的登記冊。
+
+### 排隊
+
+`queueKey` 相同的請求依 id 順序一次送一筆：前一筆在 `QUEUED`、`STATE_UNKNOWN`、`PENDING_AEGIS_REVIEW`、`PROCESSING`、`TIMEOUT` 時，下一筆不送。
+
+| 鍵 | 套用 |
+| --- | --- |
+| `cmtat-roles:{cmtatTokenId}` | `GRANT_ROLE`、`REVOKE_ROLE`（指南 §7.3 ⑨ 的 409） |
+| `cmtat-token:{cmtatTokenId}` | allowlist、mint、burn、burn-and-mint、提領 |
+| `wallet:{walletId}` | 加入提領白名單（避免 `WALLET_LOCKED_BY_PENDING_UPDATE`） |
+
+指南 §7.6 只要求「同一個錢包」依序，這裡改成「同一檔代幣」依序，比較保守、也比較簡單；搭配每批 20 個對象，速度應該夠。見第 5 節待決定。
+
+### 錯誤處理與例外佇列（改動說明 §7.4）
+
+| 情況 | 處理 |
+| --- | --- |
+| `retryable: true`、429、連線錯誤、401 | 留在 `QUEUED`，指數退避（5 秒起、最多 10 分鐘）或依 `Retry-After`，同一個 referenceId。連續 20 次 → 例外 `RETRY_EXHAUSTED` |
+| `409 DUPLICATE_REQUEST` | 取 `data.result` 當作第一次的回應；第一次是 422 時視為被拒 |
+| `409 REQUEST_STATE_UNKNOWN`、`502 KV_UNAVAILABLE`、`500` | `STATE_UNKNOWN` + 例外；只輪詢、不換 referenceId。查到結果後例外自動關閉；查到 404（Aegis 沒有紀錄）改回 `QUEUED` 用同一個 referenceId 重送 |
+| `400`、`422`、`403`、`404`、`REFERENCE_ID_CONFLICT` 等 | `SUBMISSION_REJECTED` + 例外 |
+| `REJECTED` 且 `TECHNICAL_RETRY`；`FAILED` 且 `REQUEST_ABANDONED` | **自動**用新的 referenceId（`<原 referenceId>-r1`、`-r2`…）重送，舊的記 `supersededById` |
+| 一般審核拒絕 | 例外 `AEGIS_REJECTED`，不自動重送 |
+| 其他 `FAILED` | 例外 `EXECUTION_FAILED` |
+| `TIMEOUT` | 不是最終狀態，繼續輪詢；超過 24 小時進例外 `TIMEOUT_TOO_LONG`，到最終狀態時自動關閉 |
+
+admin GraphQL（給之後的例外佇列頁面）：
+
+| | 權限 | 說明 |
+| --- | --- | --- |
+| `vaultRequests(exceptionStatus, status, businessIntentId, offset, limit)` | `VIEW_WALLETS` | `exceptionStatus: OPEN` 就是例外佇列 |
+| `retryVaultRequest(id, newReference, note)` | `MANAGE_WALLETS` | `newReference: false` 同一個 referenceId 重送（重試次數用完，或 Aegis 沒有記錄的拒絕；422 不行）；`true` 換新的 referenceId 重送（只限 `SUBMISSION_REJECTED`、`REJECTED`、`FAILED`，`STATE_UNKNOWN`、`TIMEOUT` 不行） |
+| `resolveVaultRequestException(id, note, cancel)` | `MANAGE_WALLETS` | 關閉例外；`cancel: true` 取消 Aegis 還沒受理的請求，排在後面的請求繼續送 |
+
+`api.graphql` 只加上這次新增的型別。repo 裡的 `api.graphql` 已經落後程式碼很多（缺 accounts receivable、carbon credit、hydropower 等），整份重新產生會多出約 400 行無關的差異，所以沒有一起更新。前端 codegen 讀的是已部署的 dev API，不受影響。
+
+### 設定
+
+- 新環境變數全部是**選填**，沒設時冷錢包整合關閉，既有部署不用改設定就能上：
+
+  | 變數 | app | 說明 |
+  | --- | --- | --- |
+  | `AEGIS_VAULT_API_BASE_URL` | main、listener | mock 為 `http://localhost:4010` |
+  | `AEGIS_VAULT_API_KEY` | main、listener | `ak_…` |
+  | `AEGIS_VAULT_PRIVATE_KEY_PEM` | main、listener | RSA 私鑰 PEM，放 Secrets Manager；`\n` 會轉成換行 |
+  | `AEGIS_VAULT_WEBHOOK_SECRET` | main | webhook HMAC secret |
+  | `AEGIS_VAULT_RATE_LIMIT_PER_MIN` | main、listener | 預設 60 |
+  | `VAULT_RECONCILE_CRON_TIME` | listener | 預設 `0 * * * * *`（每分鐘） |
+
+- 前三個只設一部分時啟動失敗，避免設定錯了卻沒發現。
+- `common/providers/network.ts` 加 `conflux-espace-mainnet`（chainId 1030）。
+- README 的 env 範本已補上。
+
+## 3. 驗證
+
+| 項目 | 結果 |
+| --- | --- |
+| `yarn test` | 10 suites、76 tests 全過（新增 64 個單元測試）；整合測試預設跳過 |
+| 整合測試（真的 Postgres + mock server） | 8 個情境全過：發行方開戶（客戶申請 → 4 個錢包，經 webhook）、重複與較舊的 webhook、同一 queueKey 依序送出、一般拒絕進例外佇列與 admin 重送／關閉、`TECHNICAL_RETRY` 自動換 referenceId、retryable 故障後同一 referenceId 重送、`KV_UNAVAILABLE` → 輪詢 → Aegis 連結後恢復、送出被拒後 admin 取消 |
+| 整合測試＋亂序與重複送達 | mock 設 `MOCK_WEBHOOK_JITTER_MS=400`、`MOCK_WEBHOOK_DUPLICATE_RATE=0.5`，連跑兩次全過 |
+| 實際啟動 main（Node 16） | `/aegis-vault/webhook` 有註冊；錯誤或缺少簽章回 401；mock 對真的 main 送 webhook，請求與意圖都推進到 `COMPLETED`，`lastSeq` 與 `VaultCallbacks` 正確；`vaultRequests` 未登入回 Unauthorized |
+| `yarn build main`、`yarn build listener` | 成功 |
+| `yarn lint`、`tsc --noEmit` | 通過 |
+
+整合測試的執行方式（資料庫名稱必須以 `_it` 結尾，schema 會被清掉重建）：
+
+```bash
+cd digiquick-api
+VAULT_IT_DATABASE_URL=postgres://<user>:<password>@127.0.0.1:5432/digiquick_vault_it \
+VAULT_IT_MOCKSERVER_DIR=../mockserver \
+yarn test core/vault/test
+```
+
+本機的 `dq-postgres` 容器裡多建了一個 `digiquick_vault_it` 資料庫給整合測試用，沒有動到 `digiquick`。
+
+限制：
+
+- listener 沒有實際啟動：它啟動時會開始對 Etherscan／RPC 輪詢。cron 的步驟有單元測試，cron 呼叫的 service 由整合測試涵蓋。
+- 本機 Node 26 無法啟動 main：`jsonwebtoken` 依賴的 `buffer-equal-constant-time` 用到 Node 26 移除的 `SlowBuffer`。這是既有問題，CI 與正式環境用 Node 16 不受影響；本次用 Node 16 啟動驗證。
+- 第一次在空資料庫啟動 main 時，建立 super admin 後寄信失敗（Mailgun 401）會讓整個 process 結束（未處理的 rejection）。這也是既有問題，跟本次無關。
+
+## 4. 環境變數與 migration
+
+- 環境變數：新增 6 個，全部選填（見第 2 節）。dev／stg 要開始接 mock 或 Aegis 時再設定。
+- 資料庫 migration：`1789000001000-CreateVaultTables`，新增 3 張表，不改既有資料表，不需要手動處理。app 啟動時自動執行（`migrationsRun: true`）。
+- 前端：admin 例外佇列頁面另外做（codegen 要等這個 PR 部署到 dev）。
+
+## 5. 待決定與後續
+
+- [ ] PR #53 指定 reviewer。簽章、webhook 驗證、去重與 seq 規則要人逐行審（AI 開發評估的要求），建議找熟悉 Nest／TypeORM 的同事。
+- [ ] **`TECHNICAL_RETRY`、`REQUEST_ABANDONED` 自動重送**：指南說這兩種「可以」用新的 referenceId 重送，目前是自動。如果希望 mint、burn 也要人確認，可以改成進例外佇列，讓 admin 按 `retryVaultRequest(newReference: true)`。
+- [ ] **排隊粒度**：目前同一檔代幣的代幣異動全部依序。如果交割期間要同時對很多投資人分批 mint 而且太慢，可以改成依錢包排隊（一筆請求可能有多個錢包，要改成多個鍵）。
+- [ ] **權限**：例外佇列暫用 `VIEW_WALLETS`／`MANAGE_WALLETS`，避免在 M1 改 `AdminAction` enum 與 migration。M11 權限時再決定是否新增專用權限。
+- [ ] 401 目前當成可重試（Aegis 不說明原因，多半是我們的時鐘或設定），連續 20 次才進例外佇列。是否要更早告警？
+- [ ] 門檻（輪詢間隔 5 分鐘、`TIMEOUT` 24 小時告警、每分鐘 60 次）都是常數，等 Aegis 提供審核 SLA 後再調。
+- [ ] admin 例外佇列頁面（估算 2 人天）：列表、`aegisStage`、錯誤碼、重送與關閉按鈕。
+- [ ] 例外進佇列時目前只寫 log（`VaultRequestService` warn）。要不要寄信給 admin，M11 通知時一起做。
+- 下一步：M3 公司 KYC 與冷錢包開戶，用 `createIntent` + `appendRequests` 實作發行方（客戶申請 + 4 個錢包）與機構投資人（客戶申請 + 託管錢包）開戶，並新增 `VaultClient`、`VaultWallet`。
