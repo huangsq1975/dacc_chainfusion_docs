@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`
 - 分支：`v2/feature/m1-vault-foundation`（從 `origin/v2/develop` 開，基準 `fa9169a`，已含 M0）
-- Commit：`93b532d feat: add cold-wallet (Aegis vault) building blocks`、`3e758e8 fix: keep webhook-confirmed statuses and used-up referenceIds`（第一輪 review 修正）、`279b450 fix: keep unknown requests unknown, resend in queue order, no resend on close`（第二輪 review 修正），見第 4 節
+- Commit：`93b532d feat: add cold-wallet (Aegis vault) building blocks`、`3e758e8 fix: keep webhook-confirmed statuses and used-up referenceIds`（第一輪 review 修正）、`279b450 fix: keep unknown requests unknown, resend in queue order, no resend on close`（第二輪 review 修正）、`ba0696b fix: do not send a resend while a later request in its queue is at Aegis`（第三輪 review 修正），見第 4 節
 - PR：[digiquick-api#53](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/53)，base `v2/develop`
-- 狀態：兩輪 review 共五個問題已修正（2026-12-01 已在 PR 留言回覆第二輪），等待 reviewer 重新檢查與合併
+- 狀態：三輪 review 共六個問題已修正（2026-12-01 已在 PR 留言回覆第二、三輪），等待 reviewer 重新檢查與合併
 
 M1 估算 22 人天（後端 20、admin 2）。後端各項都已完成；admin 例外佇列頁面還沒做，後端 GraphQL 已備好：
 
@@ -91,7 +91,12 @@ core/vault/
 
 ### 排隊
 
-`queueKey` 相同的請求依隊列位置一次送一筆：前一筆在 `QUEUED`、`STATE_UNKNOWN`、`PENDING_AEGIS_REVIEW`、`PROCESSING`、`TIMEOUT` 時，下一筆不送。隊列位置是 `(COALESCE(queueOrder, id), id)`：第一次送出的請求 `queueOrder` 為 null，位置就是自己的 id；換新 referenceId 重送時沿用原請求的位置，不會被排在原請求後面的請求超前。
+`queueKey` 相同的請求一次只有一筆在 Aegis。`claimNextReady` 認領一筆請求前，同一 `queueKey` 只要有下列任一種請求就等待：
+
+- **已送出還沒結束**：`STATE_UNKNOWN`、`PENDING_AEGIS_REVIEW`、`PROCESSING`、`TIMEOUT`（`IN_FLIGHT_STATUSES`），或 `QUEUED` 且正在送出（`lockedUntil` 未過期）。不論位置都會擋。
+- **還沒送出且排在前面**：`QUEUED` 且隊列位置較前。
+
+隊列位置是 `(COALESCE(queueOrder, id), id)`：第一次送出的請求 `queueOrder` 為 null，位置就是自己的 id；換新 referenceId 重送時沿用原請求的位置，所以會排在原請求後面還沒送出的請求之前，但仍要等已在 Aegis 的請求結束。
 
 | 鍵 | 套用 |
 | --- | --- |
@@ -147,7 +152,7 @@ admin GraphQL（給之後的例外佇列頁面）：
 | 項目 | 結果 |
 | --- | --- |
 | `yarn test` | 10 suites、85 tests 全過（新增 73 個單元測試，含 review 修正的 9 個）；整合測試預設跳過 |
-| 整合測試（真的 Postgres + mock server） | 13 個情境全過（第 4 節的 5 個回歸情境在內）：發行方開戶（客戶申請 → 4 個錢包，經 webhook）、重複與較舊的 webhook、同一 queueKey 依序送出、一般拒絕進例外佇列與 admin 重送／關閉、`TECHNICAL_RETRY` 自動換 referenceId、retryable 故障後同一 referenceId 重送、`KV_UNAVAILABLE` → 輪詢 → Aegis 連結後恢復、送出被拒後 admin 取消 |
+| 整合測試（真的 Postgres + mock server） | 14 個情境全過（第 4 節的 6 個回歸情境在內）：發行方開戶（客戶申請 → 4 個錢包，經 webhook）、重複與較舊的 webhook、同一 queueKey 依序送出、一般拒絕進例外佇列與 admin 重送／關閉、`TECHNICAL_RETRY` 自動換 referenceId、retryable 故障後同一 referenceId 重送、`KV_UNAVAILABLE` → 輪詢 → Aegis 連結後恢復、送出被拒後 admin 取消 |
 | 整合測試＋亂序與重複送達 | mock 設 `MOCK_WEBHOOK_JITTER_MS=400`、`MOCK_WEBHOOK_DUPLICATE_RATE=0.5`，全過（第一輪 review 修正後再跑一次也通過） |
 | 實際啟動 main（Node 16） | `/aegis-vault/webhook` 有註冊；錯誤或缺少簽章回 401；mock 對真的 main 送 webhook，請求與意圖都推進到 `COMPLETED`，`lastSeq` 與 `VaultCallbacks` 正確；`vaultRequests` 未登入回 Unauthorized |
 | `yarn build main`、`yarn build listener` | 成功 |
@@ -206,6 +211,22 @@ reviewer 審查 `3e758e8`，在隔離的 PostgreSQL＋mockserver 重現三個請
 - `queueOrder` 直接加在本 PR 的 migration `1789000001000-CreateVaultTables`（PR 尚未合併，沒有另開 migration）。
 - 執行時遇到的小事：這台機器沒有設定 git 身分，commit 時用 `-c user.name/user.email` 沿用前兩個 commit 的作者，沒改 git config；`gh pr edit` 因為 GitHub 停用 Projects (classic) 而失敗，PR 說明改用 REST API（`gh api -X PATCH …/pulls/53`）更新。
 
+### 第三輪（2026-12-01）
+
+reviewer 重審 `279b450`，發現新的隊列排序引入手動重送的回歸，暫緩合併。修正在 commit `ba0696b`，並在 PR 留言回覆。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| 中：手動重送提早送出。同一隊列第一筆被拒、第二筆已在 Aegis 審核時，管理員用新的 referenceId 重送第一筆，重送沿用第一筆的位置並立即送出，兩筆同時等待審核。`3e758e8` 會等第二筆完成才送 | `279b450` 的 `claimNextReady` 只把「位置較前、還沒結束」的請求當成阻擋。重送的位置在第二筆之前，已送出的第二筆就擋不住它 | 阻擋條件拆成兩條：已送出還沒結束的請求（`IN_FLIGHT_STATUSES`，或 `QUEUED` 且正在送出）不論位置都擋；`QUEUED` 的請求只擋位置在它後面的。位置只決定還沒送出的請求誰先送。不再使用的 `QUEUE_BLOCKING_STATUSES` 刪除 |
+
+與 `3e758e8` 的差別：如果第二筆審核中時還有第三筆在排隊，重送會在第二筆結束後、第三筆之前送出（`3e758e8` 排在第三筆之後）。這是保留原位置的結果，已在 PR 留言請 reviewer 決定是否改成排到最後。
+
+回歸測試：
+
+- 新增整合測試「holds a manual resend while a later request in the same queue is at Aegis」：同一隊列三筆，第一筆被拒、第二筆審核中時 admin 換 referenceId 重送第一筆。檢查重送與第三筆都維持 `QUEUED`、第二筆核准後才送出重送、第三筆在重送之後才送出。
+- 這個測試第一版在 `279b450` 上也通過，沒抓到問題：`retry()` 會在背景啟動送出（`kickSubmit`），測試在背景送出完成前就檢查了。補上等待背景送出完成後，在 `279b450` 的隊列邏輯上失敗（重送變成 `PENDING_AEGIS_REVIEW`），修正後通過。之後寫類似測試，在 `retry()`／`createIntent()` 之後要先等 `submitting` 結束再斷言。
+- 修正後：`yarn test` 85 個、整合測試 14 個、`core/vault` 的 eslint、`yarn build main`、`yarn build listener` 都通過。
+
 ## 5. 環境變數與 migration
 
 - 環境變數：新增 6 個，全部選填（見第 2 節）。dev／stg 要開始接 mock 或 Aegis 時再設定。
@@ -215,7 +236,8 @@ reviewer 審查 `3e758e8`，在隔離的 PostgreSQL＋mockserver 重現三個請
 
 ## 6. 待決定與後續
 
-- [ ] PR #53 請 reviewer 重新檢查第 4 節兩輪的修正。簽章、webhook 驗證、去重與 seq 規則要人逐行審（AI 開發評估的要求），建議找熟悉 Nest／TypeORM 的同事。
+- [ ] PR #53 請 reviewer 重新檢查第 4 節三輪的修正。
+- [ ] 手動重送的位置：目前排在原請求後面還沒送出的請求之前；若希望排到隊列最後，改成 admin 重送時不沿用 `queueOrder`（自動重送仍沿用）。簽章、webhook 驗證、去重與 seq 規則要人逐行審（AI 開發評估的要求），建議找熟悉 Nest／TypeORM 的同事。
 - [ ] **`TECHNICAL_RETRY`、`REQUEST_ABANDONED` 自動重送**：指南說這兩種「可以」用新的 referenceId 重送，目前是自動。如果希望 mint、burn 也要人確認，可以改成進例外佇列，讓 admin 按 `retryVaultRequest(newReference: true)`。
 - [ ] **排隊粒度**：目前同一檔代幣的代幣異動全部依序。如果交割期間要同時對很多投資人分批 mint 而且太慢，可以改成依錢包排隊（一筆請求可能有多個錢包，要改成多個鍵）。
 - [ ] **權限**：例外佇列暫用 `VIEW_WALLETS`／`MANAGE_WALLETS`，避免在 M1 改 `AdminAction` enum 與 migration。M11 權限時再決定是否新增專用權限。
