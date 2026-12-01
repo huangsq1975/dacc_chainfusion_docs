@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`
 - 分支：`v2/feature/m1-vault-foundation`（從 `origin/v2/develop` 開，基準 `fa9169a`，已含 M0）
-- Commit：`93b532d feat: add cold-wallet (Aegis vault) building blocks`、`3e758e8 fix: keep webhook-confirmed statuses and used-up referenceIds`（review 修正，見第 4 節）
+- Commit：`93b532d feat: add cold-wallet (Aegis vault) building blocks`、`3e758e8 fix: keep webhook-confirmed statuses and used-up referenceIds`（第一輪 review 修正）、`279b450 fix: keep unknown requests unknown, resend in queue order, no resend on close`（第二輪 review 修正），見第 4 節
 - PR：[digiquick-api#53](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/53)，base `v2/develop`
-- 狀態：第一輪 review 的兩個問題已修正，CI 通過，等待 reviewer 重新檢查與合併
+- 狀態：兩輪 review 共五個問題已修正（2026-12-01 已在 PR 留言回覆第二輪），等待 reviewer 重新檢查與合併
 
 M1 估算 22 人天（後端 20、admin 2）。後端各項都已完成；admin 例外佇列頁面還沒做，後端 GraphQL 已備好：
 
@@ -64,7 +64,7 @@ core/vault/
 | 表 | 重點欄位 |
 | --- | --- |
 | `BusinessIntents` | `type`、`subjectType`、`subjectId`、`status`（`IN_PROGRESS`、`ATTENTION_REQUIRED`、`COMPLETED`、`FAILED`）、`sealed`、`context` |
-| `VaultRequests` | `referenceId`（唯一）、`baseReferenceId`、`retryIndex`、`kind`、`operationType`、`cmtatAction`、`path`、`body`、`queueKey`、`status`、`isFinal`、`aegisRequestId`、`lastSeq`、`lastView`、`result`、`rejection`、`failure`、`lastError`、`attempts`、`nextAttemptAt`、`lockedUntil`、例外欄位、`retryOfId`／`supersededById` |
+| `VaultRequests` | `referenceId`（唯一）、`baseReferenceId`、`retryIndex`、`kind`、`operationType`、`cmtatAction`、`path`、`body`、`queueKey`、`queueOrder`、`status`、`isFinal`、`aegisRequestId`、`lastSeq`、`lastView`、`result`、`rejection`、`failure`、`lastError`、`attempts`、`nextAttemptAt`、`lockedUntil`、例外欄位、`retryOfId`／`supersededById` |
 | `VaultCallbacks` | `callbackId`（主鍵，去重）、`seq`、`eventType`、`referenceId`、`payload` |
 
 `VaultRequest.status` 是 Aegis 的六個狀態，加上 Aegis 受理前的本地狀態：`QUEUED`、`STATE_UNKNOWN`、`SUBMISSION_REJECTED`、`CANCELLED`。
@@ -91,7 +91,7 @@ core/vault/
 
 ### 排隊
 
-`queueKey` 相同的請求依 id 順序一次送一筆：前一筆在 `QUEUED`、`STATE_UNKNOWN`、`PENDING_AEGIS_REVIEW`、`PROCESSING`、`TIMEOUT` 時，下一筆不送。
+`queueKey` 相同的請求依隊列位置一次送一筆：前一筆在 `QUEUED`、`STATE_UNKNOWN`、`PENDING_AEGIS_REVIEW`、`PROCESSING`、`TIMEOUT` 時，下一筆不送。隊列位置是 `(COALESCE(queueOrder, id), id)`：第一次送出的請求 `queueOrder` 為 null，位置就是自己的 id；換新 referenceId 重送時沿用原請求的位置，不會被排在原請求後面的請求超前。
 
 | 鍵 | 套用 |
 | --- | --- |
@@ -108,7 +108,7 @@ core/vault/
 | 送出後拿到錯誤，但 webhook 已經回報過狀態 | 回應已過時，只記 log，不改狀態（下面各列的錯誤處理都只在請求還是 `QUEUED` 時套用） |
 | `retryable: true`、429、連線錯誤、401 | 留在 `QUEUED`，指數退避（5 秒起、最多 10 分鐘）或依 `Retry-After`，同一個 referenceId。連續 20 次 → 例外 `RETRY_EXHAUSTED` |
 | `409 DUPLICATE_REQUEST` | 取 `data.result` 當作第一次的回應；第一次是 422 時視為被拒，錯誤代碼用第一次的，並標為 referenceId 已消耗 |
-| `409 REQUEST_STATE_UNKNOWN`、`502 KV_UNAVAILABLE`、`500` | `STATE_UNKNOWN` + 例外；只輪詢、不換 referenceId。查到結果後例外自動關閉；查到 404（Aegis 沒有紀錄）改回 `QUEUED` 用同一個 referenceId 重送 |
+| `409 REQUEST_STATE_UNKNOWN`、`502 KV_UNAVAILABLE`、`500` | `STATE_UNKNOWN` + 例外；只輪詢、不換 referenceId。查到結果後例外自動關閉；查到 404（Aegis 沒有紀錄）改回 `QUEUED` 用同一個 referenceId 重送；查到 422（Aegis 重放原本的拒絕）改成 `SUBMISSION_REJECTED`；查詢回其他 4xx（403 `SCOPE_NOT_ALLOWED`、400、401…）是查詢本身的問題，維持 `STATE_UNKNOWN`，只記 `lastError` |
 | `400`、`422`、`403`、`404`、`REFERENCE_ID_CONFLICT` 等 | `SUBMISSION_REJECTED` + 例外。422 與 409 的拒絕記 `lastError.referenceIdConsumed = true` |
 | `REJECTED` 且 `TECHNICAL_RETRY`；`FAILED` 且 `REQUEST_ABANDONED` | **自動**用新的 referenceId（`<原 referenceId>-r1`、`-r2`…）重送，舊的記 `supersededById` |
 | 一般審核拒絕 | 例外 `AEGIS_REJECTED`，不自動重送 |
@@ -121,7 +121,7 @@ admin GraphQL（給之後的例外佇列頁面）：
 | --- | --- | --- |
 | `vaultRequests(exceptionStatus, status, businessIntentId, offset, limit)` | `VIEW_WALLETS` | `exceptionStatus: OPEN` 就是例外佇列 |
 | `retryVaultRequest(id, newReference, note)` | `MANAGE_WALLETS` | `newReference: false` 同一個 referenceId 重送（只限重試次數用完，或 Aegis 沒有記錄的拒絕如 400、403、404；422 和所有 409 拒絕都不行）；`true` 換新的 referenceId 重送（只限 `SUBMISSION_REJECTED`、`REJECTED`、`FAILED`，`STATE_UNKNOWN`、`TIMEOUT` 不行） |
-| `resolveVaultRequestException(id, note, cancel)` | `MANAGE_WALLETS` | 關閉例外；`cancel: true` 取消 Aegis 還沒受理的請求，排在後面的請求繼續送 |
+| `resolveVaultRequestException(id, note, cancel)` | `MANAGE_WALLETS` | 關閉例外；`cancel: true` 取消 Aegis 還沒受理的請求，排在後面的請求繼續送。請求還是 `QUEUED`（如 `RETRY_EXHAUSTED`）時不能用 `cancel: false` 關閉，否則下一輪會再送出；只能重試或取消 |
 
 `api.graphql` 只加上這次新增的型別。repo 裡的 `api.graphql` 已經落後程式碼很多（缺 accounts receivable、carbon credit、hydropower 等），整份重新產生會多出約 400 行無關的差異，所以沒有一起更新。前端 codegen 讀的是已部署的 dev API，不受影響。
 
@@ -147,8 +147,8 @@ admin GraphQL（給之後的例外佇列頁面）：
 | 項目 | 結果 |
 | --- | --- |
 | `yarn test` | 10 suites、85 tests 全過（新增 73 個單元測試，含 review 修正的 9 個）；整合測試預設跳過 |
-| 整合測試（真的 Postgres + mock server） | 10 個情境全過（第 4 節的 2 個回歸情境在內）：發行方開戶（客戶申請 → 4 個錢包，經 webhook）、重複與較舊的 webhook、同一 queueKey 依序送出、一般拒絕進例外佇列與 admin 重送／關閉、`TECHNICAL_RETRY` 自動換 referenceId、retryable 故障後同一 referenceId 重送、`KV_UNAVAILABLE` → 輪詢 → Aegis 連結後恢復、送出被拒後 admin 取消 |
-| 整合測試＋亂序與重複送達 | mock 設 `MOCK_WEBHOOK_JITTER_MS=400`、`MOCK_WEBHOOK_DUPLICATE_RATE=0.5`，全過（review 修正後再跑一次也通過） |
+| 整合測試（真的 Postgres + mock server） | 13 個情境全過（第 4 節的 5 個回歸情境在內）：發行方開戶（客戶申請 → 4 個錢包，經 webhook）、重複與較舊的 webhook、同一 queueKey 依序送出、一般拒絕進例外佇列與 admin 重送／關閉、`TECHNICAL_RETRY` 自動換 referenceId、retryable 故障後同一 referenceId 重送、`KV_UNAVAILABLE` → 輪詢 → Aegis 連結後恢復、送出被拒後 admin 取消 |
+| 整合測試＋亂序與重複送達 | mock 設 `MOCK_WEBHOOK_JITTER_MS=400`、`MOCK_WEBHOOK_DUPLICATE_RATE=0.5`，全過（第一輪 review 修正後再跑一次也通過） |
 | 實際啟動 main（Node 16） | `/aegis-vault/webhook` 有註冊；錯誤或缺少簽章回 401；mock 對真的 main 送 webhook，請求與意圖都推進到 `COMPLETED`，`lastSeq` 與 `VaultCallbacks` 正確；`vaultRequests` 未登入回 Unauthorized |
 | `yarn build main`、`yarn build listener` | 成功 |
 | `yarn lint`、`tsc --noEmit` | 通過 |
@@ -172,6 +172,8 @@ yarn test core/vault/test
 
 ## 4. Review 修正
 
+### 第一輪
+
 第一輪 review（PR #53）在隔離的 PostgreSQL 測試中找到兩個問題，暫緩合併。修正在 commit `3e758e8`。
 
 | 問題 | 原因 | 修正 |
@@ -187,20 +189,38 @@ yarn test core/vault/test
 - 單元測試：`submissionOutcomeApplies` 與 `canResendSameReference` 的各種狀態與錯誤組合，以及 `referenceIdConsumed` 的標記。
 - 修正後：`yarn test` 85 個、整合測試 10 個（含亂序與重複送達）、`yarn build main`、`yarn build listener`、`yarn lint`、PR CI 都通過。
 
+### 第二輪（2026-12-01）
+
+reviewer 審查 `3e758e8`，在隔離的 PostgreSQL＋mockserver 重現三個請求處理問題，暫緩合併。修正在 commit `279b450`，並在 PR 留言回覆。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| 高：查詢權限錯誤可能導致重複操作。輪詢 `STATE_UNKNOWN` 的請求時 Aegis 回 403 `SCOPE_NOT_ALLOWED`，請求被標成 `SUBMISSION_REJECTED`；管理員可以換新的 referenceId 重送，若原請求其實已受理，同一筆操作會執行兩次 | `applyPollResult` 把 404 以外的 4xx（429、401 除外）都當成「原請求被拒」，但那些錯誤是查詢本身的問題 | 只有查詢回 **422** 才轉成 `SUBMISSION_REJECTED`：查詢一筆被 422 拒絕的 referenceId 時，Aegis 會原樣重放那次 422（mockserver `GET /v1/requests/:referenceId` 同樣行為），這是唯一能證明 referenceId 已被佔用的回應。其他 4xx 維持 `STATE_UNKNOWN`、例外保持開啟，只記 `lastError` |
+| 中：自動重送改變同一隊列的順序。第一筆角色指派遇到 `TECHNICAL_RETRY` 後，重送取得較大的 id，第二筆角色指派先於重送送出 | `claimNextReady` 依 id 排序與判斷「前面還有未完成的請求」；原請求進入 `REJECTED` 後不再擋隊列，重送的 id 又比第二筆大 | `VaultRequests` 新增 `queueOrder`（可為 null）。`createResend` 設成 `queueOrder ?? id`，沿用原請求的位置；`claimNextReady` 的排序與擋隊列判斷都改用 `(COALESCE(queueOrder, id), id)`。admin 換 referenceId 重送也套用 |
+| 中：關閉重試耗盡的例外會再次送出。管理員以預設的 `cancel: false` 關閉 `RETRY_EXHAUSTED` 例外後，請求仍是 `QUEUED`，下一輪對帳又會送出 | `resolveException` 只關閉例外，沒有處理仍在佇列中的請求 | 請求是 `QUEUED` 時，`cancel: false` 回錯誤，請管理員改用重試或取消。其他狀態行為不變，GraphQL schema 沒有變動 |
+
+回歸測試：
+
+- 新增 3 個整合測試，對應上面三個情境。把 repo 與 service 的修正邏輯還原成 `3e758e8`（保留新欄位以便編譯）時三個都失敗，修正後通過。佇列順序的測試以「第二筆在重送前沒有送出、送出時間晚於重送」為主要斷言，`queueOrder` 的值放在最後檢查。
+- 修正後：`yarn test` 85 個、整合測試 13 個、`yarn lint`、`yarn build main`、`yarn build listener` 都通過。
+- `queueOrder` 直接加在本 PR 的 migration `1789000001000-CreateVaultTables`（PR 尚未合併，沒有另開 migration）。
+- 執行時遇到的小事：這台機器沒有設定 git 身分，commit 時用 `-c user.name/user.email` 沿用前兩個 commit 的作者，沒改 git config；`gh pr edit` 因為 GitHub 停用 Projects (classic) 而失敗，PR 說明改用 REST API（`gh api -X PATCH …/pulls/53`）更新。
+
 ## 5. 環境變數與 migration
 
 - 環境變數：新增 6 個，全部選填（見第 2 節）。dev／stg 要開始接 mock 或 Aegis 時再設定。
 - 資料庫 migration：`1789000001000-CreateVaultTables`，新增 3 張表，不改既有資料表，不需要手動處理。app 啟動時自動執行（`migrationsRun: true`）。
+  - 第二輪 review 在這支 migration 的 `VaultRequests` 加了 `queueOrder int NULL`。若有資料庫已經跑過舊版本，需要 revert 後重跑，或手動執行 `ALTER TABLE "VaultRequests" ADD COLUMN "queueOrder" int`。
 - 前端：admin 例外佇列頁面另外做（codegen 要等這個 PR 部署到 dev）。
 
 ## 6. 待決定與後續
 
-- [ ] PR #53 請 reviewer 重新檢查第 4 節的修正。簽章、webhook 驗證、去重與 seq 規則要人逐行審（AI 開發評估的要求），建議找熟悉 Nest／TypeORM 的同事。
+- [ ] PR #53 請 reviewer 重新檢查第 4 節兩輪的修正。簽章、webhook 驗證、去重與 seq 規則要人逐行審（AI 開發評估的要求），建議找熟悉 Nest／TypeORM 的同事。
 - [ ] **`TECHNICAL_RETRY`、`REQUEST_ABANDONED` 自動重送**：指南說這兩種「可以」用新的 referenceId 重送，目前是自動。如果希望 mint、burn 也要人確認，可以改成進例外佇列，讓 admin 按 `retryVaultRequest(newReference: true)`。
 - [ ] **排隊粒度**：目前同一檔代幣的代幣異動全部依序。如果交割期間要同時對很多投資人分批 mint 而且太慢，可以改成依錢包排隊（一筆請求可能有多個錢包，要改成多個鍵）。
 - [ ] **權限**：例外佇列暫用 `VIEW_WALLETS`／`MANAGE_WALLETS`，避免在 M1 改 `AdminAction` enum 與 migration。M11 權限時再決定是否新增專用權限。
 - [ ] 401 目前當成可重試（Aegis 不說明原因，多半是我們的時鐘或設定），連續 20 次才進例外佇列。是否要更早告警？
 - [ ] 門檻（輪詢間隔 5 分鐘、`TIMEOUT` 24 小時告警、每分鐘 60 次）都是常數，等 Aegis 提供審核 SLA 後再調。
-- [ ] admin 例外佇列頁面（估算 2 人天）：列表、`aegisStage`、錯誤碼、重送與關閉按鈕。
+- [ ] admin 例外佇列頁面（估算 2 人天）：列表、`aegisStage`、錯誤碼、重送與關閉按鈕。`QUEUED` 的請求只顯示「重試」「取消」，不要給「直接關閉」。
 - [ ] 例外進佇列時目前只寫 log（`VaultRequestService` warn）。要不要寄信給 admin，M11 通知時一起做。
 - 下一步：M3 公司 KYC 與冷錢包開戶，用 `createIntent` + `appendRequests` 實作發行方（客戶申請 + 4 個錢包）與機構投資人（客戶申請 + 託管錢包）開戶，並新增 `VaultClient`、`VaultWallet`。
