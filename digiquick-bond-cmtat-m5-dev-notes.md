@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`、`digiquick-admin`（`digiquick-app` 不用改：發行方列表已會顯示 `CONTRACT_SETUP` 的「Setting Up Contract」）
 - 分支：兩個 repo 都是 `v2/feature/m5-cmtat-contract-setup`（從 `origin/v2/develop` 開；api 基準 `2a6bc74`、admin 基準 `fe3c009`，已含 M0–M4）
-- Commit：api `f00f967 feat: CMTAT contract setup of cold-wallet bonds (M5)`、`0026a5c fix: start the CMTAT setup of bonds confirmed before M5`；admin `0c36f00 feat: CMTAT contract setup panel for cold-wallet bonds (M5)`、`2e2856c fix: REFRESH reloads the setup status too; start setup of pre-M5 bonds`（第一輪 review 修正，見第 6 節）
+- Commit：api `f00f967 feat: CMTAT contract setup of cold-wallet bonds (M5)`、`0026a5c fix: start the CMTAT setup of bonds confirmed before M5`；admin `0c36f00 feat: CMTAT contract setup panel for cold-wallet bonds (M5)`、`2e2856c fix: REFRESH reloads the setup status too; start setup of pre-M5 bonds`（第一輪 review 修正）；第二輪 review 修正 api `56ac2fc`、admin `48b52e7`（見第 6 節）
 - PR：[digiquick-api#57](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/57)、[digiquick-admin#125](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/125)，base 都是 `v2/develop`，說明互相連結
-- 狀態：第一輪 review 的兩個問題已修正（第 6 節），PR 說明已更新；等待重新檢查與合併（兩個 PR 要一起合併）
+- 狀態：第一、二輪 review 共四個問題已修正（第 6 節），PR 說明已更新；等待重新檢查與合併（兩個 PR 要一起合併）
 
 M5 估算 8 人天（後端 5、admin 3）：
 
@@ -82,7 +82,8 @@ core/cmtat/
 ### GraphQL
 
 - `BondAsset.cmtatSetup: CmtatSetup`：只給 admin（`VIEW_ASSETS`），其他人與 TokenFactory bond 拿到 null。內容：狀態、attempt、條款文件 ID 與上傳次數、`businessIntentId`（用 M1 的 `vaultRequests(businessIntentId)` 查請求）、`cmtatTokenId`、合約地址、txHash、六個角色、`verifiedAt`、`lastError*`。
-- `restartCmtatContractSetup(assetId: ID!): CmtatSetup!`，權限 `MANAGE_ASSETS`。
+- `restartCmtatContractSetup(assetId: ID!): CmtatSetup!`，權限 `MANAGE_ASSETS`：只限 `FAILED` 的設定。
+- `startCmtatContractSetup(assetId: ID!): CmtatSetup!`，權限 `MANAGE_ASSETS`（第二輪 review 新增）：M5 之前確認的 bond 立刻開始；已經有設定時直接回傳。
 - `api.graphql`：只加這次的型別、欄位和 mutation，內容是從實際產生的 schema 複製（M1–M4 同樣做法）。
 
 ### 其他
@@ -135,7 +136,7 @@ yarn test core/cmtat/test
 - 資料庫 migration：`1789000006000-AddCmtatTokens`，新增一張表，啟動時自動執行，不需要手動處理。
 - 沒有新的環境變數。
 - api 與 admin 兩個 PR 要一起合併、一起部署。api 先上、admin 還是舊版時，合約建立照常進行，只是 admin 看不到面板、不能重新開始。
-- M4 上線後、M5 上線前已確認（`APPROVED`、沒有 `CmtatTokens`）的冷錢包 bond：listener cron 會在一分鐘內自動補建合約設定（第 6 節），admin 也可以在列表按「START CMTAT SETUP」立刻開始。不需要手動處理。
+- M4 上線後、M5 上線前已確認（`APPROVED`、沒有 `CmtatTokens`）的冷錢包 bond：listener cron 會在一分鐘內自動補建合約設定（第 6 節），admin 也可以在列表按「START CMTAT SETUP」（`startCmtatContractSetup`）立刻開始。不需要手動處理。
 
 ## 5. 待決定與後續
 
@@ -161,3 +162,19 @@ reviewer 審查 api `f00f967`、admin `0c36f00`，在本機 PostgreSQL 重現兩
 - 新增 2 個整合測試：M4 方式確認的 bond 由 cron 補建並完成到 `READY`（發行方取消的 bond 不受影響、第二輪不重複建立）；admin 重新開始立刻開始（不是 `APPROVED` 的 bond 仍拒絕）。把 `startMissing` 從 cron 與重新開始拿掉時兩個都失敗（`Received: "APPROVED"`），修正後通過。
 - REFRESH：用 admin 的 `@apollo/client` 建立快取重現（`assets` 第一次回 `GRANTING_ROLES`、之後回 `READY`）：舊做法 refresh 後請求 `COMPLETED`、面板 `GRANTING_ROLES`；新做法面板 `READY`。
 - 修正後：api `yarn test` 179 個、合約建立整合測試 11 個、M4 整合測試 14 個、`yarn build main`、`yarn build listener`、eslint 都通過；admin `yarn lint`、`yarn build`、改動檔案 `eslint --max-warnings 0` 通過。
+
+### 第二輪（2026-12-02）
+
+reviewer 重審 api `0026a5c`、admin `2e2856c`：舊 bond 補建與面板 REFRESH 已確認，另有兩個可重現的問題，暫緩合併。修正在 api `56ac2fc`、admin `48b52e7`，兩個 PR 說明已更新。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| 中：listener 補建和 admin 手動開始交錯時，admin 收到「沒有 CMTAT 設定」，資料庫其實已有 `TERMS_PENDING` 的設定 | 手動開始放在 `restart` 裡：讀不到設定 → `startMissing` 鎖住 bond 時 listener 已推到 `CONTRACT_SETUP`，回傳 0 → 報錯。另一種交錯（listener 先 commit、admin 才讀）會讀到 `TERMS_PENDING`，`restart` 又因「不是 FAILED」拒絕 | 把兩個動作分開：新增 `startCmtatContractSetup(assetId)`（`CmtatSetupService.startForBond`），冪等：已有設定（不論誰建立、什麼狀態）就直接回傳，沒有才開始；開始後若在 bond 鎖之後發現已被建立，也回傳那一筆。`restartCmtatContractSetup` 回到只處理 `FAILED`，對沒有設定的 bond 回錯並提示改用 start。admin 的「START CMTAT SETUP」改用新的 mutation |
+| 中：等待上傳條款（`TERMS_PENDING`）時面板無法更新：這時還沒有請求清單，而 REFRESH 只在請求清單裡 | 第一輪把 REFRESH 修在共用的請求清單，面板本身沒有 | CMTAT 面板加上自己的 REFRESH，一直顯示：refetch bond 列表（合約狀態與角色），有請求時一起 refetch 請求；面板裡的請求清單不再顯示第二個 REFRESH（`showRefresh={false}`） |
+
+回歸測試：
+
+- 新增 2 個整合測試：listener 先補建、admin 再按開始 → 回傳既有的 `TERMS_PENDING` 設定（status log 仍是 `SYSTEM`），完成後再按也回傳 `READY`；listener 與 admin 同時開始 → 只有一筆設定、一筆 `CONTRACT_SETUP` 狀態紀錄、兩邊都沒有錯誤。原本的「admin 立刻開始」改用 `startForBond`，並確認 `restart` 對沒有設定的 bond 拒絕。合約建立整合測試共 13 個全過。
+- 本機啟動 main：`startCmtatContractSetup` 對不是 `APPROVED` 的 bond 回清楚的錯誤，只有 `VIEW_ASSETS` 的 admin 回 Permission error。
+- `api.graphql` 加 `startCmtatContractSetup`（從產生的 schema 複製）；admin 的 `utils/hooks/types.ts` 重新 codegen，差異只有這個 mutation。
+- api `yarn test` 179 個、`yarn build main`、`yarn build listener`、eslint 通過；admin `yarn lint`（只有既有的 `lib/format.ts` warning）、`yarn build`、改動檔案 `eslint --max-warnings 0` 通過。
