@@ -130,7 +130,7 @@ yarn test core/cmtat/test
 
 - 資料庫 migration：`1789000008000-AddAllocations`（三張新表、`AdminAction` 加一個值），啟動時自動執行。
 - 沒有新的環境變數。allowlist cron 沿用 M1 的 `VAULT_RECONCILE_CRON_TIME`。
-- 新權限 `MANAGE_ALLOCATIONS` 要由人在權限管理指派給負責覆核的角色（Super Admin 是新建時才會帶，既有環境的 Super Admin 要手動加）。
+- 新權限 `MANAGE_ALLOCATIONS`：既有環境在 migration 之後用 `scripts/grant-admin-actions.ts` 指派（見第 6 節第一輪與 api README 的 Deployment notes），之後相關 admin 要登出再登入。新建的資料庫由初始權限帶入。
 - 三個 PR 要一起合併、一起部署：api 先上時前端沒有分配畫面，但不會壞；前端先上會因為 schema 沒有新欄位而查詢失敗。
 
 ## 5. 待決定與後續
@@ -140,3 +140,27 @@ yarn test core/cmtat/test
 - [ ] admin 既有問題（不是這次的改動）：`useUpdateAssetTimeInterval` 的 `$startsAt`、`$endsAt` 宣告成 `String`，schema 要 `DateTime!`，GraphQL 檢查會擋。
 - [ ] `api.graphql` 跟程式產生的版本本來就不同步（第 1 節），要不要整份重產另外決定。
 - [ ] M8：送 `BATCH_MINT` 前要確認 `allowlistStatus = COMPLETED`；資格在通過後失效的處理（開發流程第 6 節）。
+
+## 6. Review 修正
+
+### 第一輪（2026-12-02）
+
+reviewer 審查 api `ca6f52e`、app `7189218`、admin `7c8d10c`，提出三個問題，暫緩合併。第一個已在本機 PostgreSQL 重現。修正在 api `b6602a3`、app `af69486`、admin `4911eaa`，已 push，三個 PR 說明已更新（加上「Review 修正（第一輪）」；api PR 的 migration 段落改成部署時要執行的指派指令）。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| 阻擋：舊的覆核畫面可以核准新版分配。第 1 版退回、發行方修改後送出第 2 版，停在第 1 版的畫面按「通過」，第 2 版被標為 `APPROVED` 並建立 allowlist 意圖 | `approveAllocation`、`returnAllocation` 只帶分配表 id，API 只檢查狀態是 `SUBMITTED`；退回再送出後狀態又是 `SUBMITTED` | 兩個 mutation 加必填參數 `version: Int!`（畫面上看到的版本）。`AllocationService.approve`、`returnToIssuer` 在鎖住分配表之後比對 `book.version`，不同就拒絕（「The allocation is now version 2, not the version 1 you reviewed; refresh and review it again.」），什麼都不改。admin 覆核視窗送出 `book.version`，被拒時重新載入清單；按鈕顯示版本（`APPROVE v2`、`RETURN v2 TO ISSUER`） |
+| 既有環境缺少授權步驟：migration 加了 `MANAGE_ALLOCATIONS`，但沒有可執行的指派方式，admin 權限頁只能看 | migration 不能在同一個交易內使用新的 enum 值，而 TypeORM 預設把所有待跑的 migration 放在同一個交易（main 啟動時 `migrationsRun: true`），所以另開一個指派用的 migration 也會失敗 | 新增 `scripts/grant-admin-actions.ts`：`yarn run-script scripts/grant-admin-actions.ts [--dry-run] "<權限名稱>" <ACTION>...`。冪等（已有的不重複加），權限名稱或 action 錯誤、或資料庫還沒跑 migration 時給清楚的錯誤。api README 的 Deployment notes 寫上 M6＋M7 的指派指令（Super Admin：`VIEW_OFFERINGS MANAGE_OFFERINGS MANAGE_ALLOCATIONS`；Executor、Viewer：`VIEW_OFFERINGS`，跟新資料庫的初始權限一致），並提醒 admin 要登出再登入（token 續期是重簽舊 payload，不會讀到新權限）。`insert-default-permissions.ts` 補上 M6、M7 的 action。兩個 migration 的註解改成指向這個 script。admin 覆核視窗：沒有 `MANAGE_ALLOCATIONS` 的 admin 只能看，並顯示說明（`me` 查詢加上 `permission.actions`） |
+| 發行方看不到 allowlist 進度：app 已取得 `allowlistStatus`，分配視窗沒有顯示（M7 計畫第 4 點「通過後看應付金額與 allowlist 進度」） | 漏做 | app 分配視窗在通過後顯示 Allowlist 區塊：狀態標籤（顏色與 admin 相同）、每個狀態給發行方的說明（需要處理時註明由 DigiQuick 處理、發行方不用動作）、涵蓋的獲配投資人數、REFRESH（重新載入 bond 列表） |
+
+驗證：
+
+- 分配整合測試（Postgres）：「退回再送出」那個測試加上舊畫面情境：第 2 版送出後用版本 1 通過、退回都被拒，bond 仍是 `BOOK_CLOSED`、分配表仍是 `SUBMITTED` v2、沒有 allowlist 意圖；再用版本 2 通過成功。把版本檢查拿掉時這個測試失敗（`Received promise resolved instead of rejected`），恢復後通過。另新增 1 個測試：指派 script 的核心函式只加缺少的 action、第二次不重複、不存在的權限與 action 拒絕。分配整合測試共 10 個全過。
+- allowlist 整合測試（Postgres + mock server，`core/cmtat/test`）17 個全過（呼叫改成帶版本）。
+- 本機啟動 main（Node 16、暫存資料庫 `digiquick_m7_local`，用完已刪除）：schema 的兩個 mutation 多了 `version: Int!`；用本機簽的 admin token 打 GraphQL：只有 `VIEW_OFFERINGS` → `Permission error.`；有 `MANAGE_ALLOCATIONS` → 通過權限、回 `Allocation not found.`；不帶 `version` → GraphQL 驗證錯誤。指派 script 實際執行兩次：第一次加上、第二次 `added nothing`；對本機 `digiquick` 只跑 `--dry-run`（資料庫還沒跑 M6、M7 migration，正確回報要先跑 migration），沒有改動。
+- `api.graphql` 只改這兩個 mutation（從產生的 schema 複製）；app、admin 的 `utils/hooks/types.ts` 用本機 API 重新 codegen，差異各只有兩行 `version`。app、admin 改動的 GraphQL 操作對新 schema 檢查全對。
+- api：`yarn lint`、`yarn build main`、`yarn build listener` 通過；`yarn test`（Node 16）通過。用 Node 26 跑時 `sign-up.integration`、`file-download.controller` 兩個既有測試會失敗，Node 16 正常，跟這次改動無關。
+- app、admin：`yarn lint`（只有既有的 `lib/format.ts` warning）、`yarn build`、prettier 通過。畫面仍沒有在瀏覽器實際操作。
+
+上線補充：這一輪沒有新的 migration、沒有新的環境變數。`approveAllocation`、`returnAllocation` 的參數變了，三個 PR 仍要一起合併、一起部署。
+
