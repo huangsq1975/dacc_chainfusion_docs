@@ -60,13 +60,13 @@ M6 是投資人第一次接觸 bond 的地方：發行方開放認購，已通�
 ### 3.1 狀態
 
 ```
-CONTRACT_SETUP ──(合約 READY 且條件已設定且到開始時間)──▶ OPEN_FOR_SUBSCRIPTION
+CONTRACT_SETUP ──(條件已排程且到開始時間；排程前合約一定已 READY，見 D1)──▶ OPEN_FOR_SUBSCRIPTION
 OPEN_FOR_SUBSCRIPTION ──(到截止時間，或發行方手動截止)──▶ BOOK_CLOSED
 OPEN_FOR_SUBSCRIPTION／BOOK_CLOSED ──(發行方取消)──▶ CANCELLED
 ```
 
 - bond 狀態仍只由 `BondIssuanceService` 寫（M4），每次變更有 `BondIssuanceStatusLog`。
-- 開放的三個條件缺一不可：`CmtatTokens.status = READY`（M5）、`Offering` 已排程、DB 時間 ≥ 開始時間。三個條件任一個成立時都檢查一次（排程 cron、發行方設定條件、合約變 `READY`），避免只靠 cron。
+- 開放的條件：`Offering` 已排程、DB 時間 ≥ 開始時間。依 D1，合約 `READY`（M5 `CmtatTokens.status`）之後才能建立與排程條件，所以排程時合約一定已 `READY`；開放時仍再檢查一次 `READY`，防止資料不一致。開放在兩個時機檢查：排程 cron、發行方排程時（開始時間已過就立即開放），不只靠 cron。
 - `Offering.status`：`DRAFT`（發行方還在填）、`SCHEDULED`、`OPEN`、`CLOSED`、`CANCELLED`；跟 bond 狀態在同一個交易內改。
 
 ### 3.2 資料（migration `1789000007000-AddOfferings`）
@@ -106,8 +106,8 @@ OPEN_FOR_SUBSCRIPTION／BOOK_CLOSED ──(發行方取消)──▶ CANCELLED
 
 | | 誰 | 說明 |
 | --- | --- | --- |
-| `saveBondOffering(assetId, input)` | 發行方 | 建立或修改條件（`DRAFT`／`SCHEDULED`），合約 `READY` 前也能填，開放後不能改 |
-| `scheduleBondOffering(assetId)` | 發行方 | `DRAFT` → `SCHEDULED`；條件齊全才可以；開始時間已過且合約 `READY` 時立即開放 |
+| `saveBondOffering(assetId, input)` | 發行方 | 建立或修改條件（`DRAFT`／`SCHEDULED`）；合約 `READY` 前拒絕（D1），開放後不能改 |
+| `scheduleBondOffering(assetId)` | 發行方 | `DRAFT` → `SCHEDULED`；條件齊全才可以；開始時間已過時立即開放 |
 | `closeBondOffering(assetId)` | 發行方 | 手動截止 |
 | `cancelBondOffering(assetId, reason)` | 發行方 | 取消（D7） |
 | `bondOfferings(status, offset, limit)` | 投資人／發行方／admin | 依角色過濾 |
@@ -120,8 +120,8 @@ OPEN_FOR_SUBSCRIPTION／BOOK_CLOSED ──(發行方取消)──▶ CANCELLED
 
 ### 3.6 排程
 
-- listener 新增 cron「Offering Schedule」（跟對帳 cron 同一個時間設定）：開放到期的 `SCHEDULED`（且合約 `READY`）、截止到期的 `OPEN`。每筆各自一個交易、先鎖 bond 再鎖 offering，重複執行沒有影響。
-- M5 的 `CmtatSetupService` 在設定變 `READY` 的交易 commit 後發事件，`OfferingService` 收到就檢查是否該開放（不用等 cron）。
+- listener 新增 cron「Offering Schedule」（跟對帳 cron 同一個時間設定）：開放到期的 `SCHEDULED`、截止到期的 `OPEN`。每筆各自一個交易、先鎖 bond 再鎖 offering，重複執行沒有影響。
+- 不需要接 M5 的 `READY` 事件：依 D1，合約 `READY` 之前不會有已排程的條件。
 
 ## 4. 開發流程
 
@@ -133,7 +133,7 @@ OPEN_FOR_SUBSCRIPTION／BOOK_CLOSED ──(發行方取消)──▶ CANCELLED
    2. 純邏輯與單元測試：offering 狀態轉移、認購數量規則、投資人資格（D5）、時間窗。
    3. 服務：條件設定、排程開放與截止、手動截止、取消、認購建立／修改／取消（鎖順序：bond → offering → subscription）。
    4. guard、公開版與發行方版 DTO、resolver；檔案下載權限（D6）。
-   5. listener cron 註冊；M5 `READY` 事件接上。
+   5. listener cron 註冊。
    6. 整合測試（Postgres，`OFFERING_IT_DATABASE_URL`，資料庫名稱以 `_it` 結尾）：見第 5 節。
    7. `api.graphql` 只加這次的型別（從產生的 schema 複製，M1–M5 同樣做法）。
 3. **admin**（約 2 人天）：認購簿總覽頁（所有 bond 的 offering 狀態、期間、認購筆數與合計、對上限的比例），點進去看認購簿與變更紀錄；bond 列表狀態欄顯示 offering 狀態。用本機 API `yarn codegen`（只產生 M6 的型別），不手改 `utils/hooks/types.ts`。
@@ -151,7 +151,7 @@ OPEN_FOR_SUBSCRIPTION／BOOK_CLOSED ──(發行方取消)──▶ CANCELLED
 | 層 | 內容 |
 | --- | --- |
 | 單元 | 狀態轉移表；數量規則（最低量、遞增、上限、非整數、負數、超長字串）；資格判斷（KYC、開戶、資格未通過、`validUntil` 昨天／今天／明天／空）；時間窗（開始前、剛好開始、剛好截止） |
-| 整合（Postgres） | 合約 `READY` 且到開始時間 → 開放（cron、`READY` 事件、排程時已過開始時間三種路徑）；到截止時間 → `BOOK_CLOSED`；截止與最後一刻認購同時發生（截止後的認購一定被拒）；同一投資人同時送兩筆只成功一筆；修改與取消留 `SubscriptionChanges`；資格過期不能認購；取消 offering 一併取消認購；權限：投資人看不到別人的認購、看不到 `REVIEWING` 的 bond、看不到審核紀錄與 `ENCRYPTED` 文件，發行方看不到別家的認購簿 |
+| 整合（Postgres） | 合約 `READY` 前不能建立或排程條件（D1）；到開始時間 → 開放（cron、排程時已過開始時間兩種路徑）；到截止時間 → `BOOK_CLOSED`；截止與最後一刻認購同時發生（截止後的認購一定被拒）；同一投資人同時送兩筆只成功一筆；修改與取消留 `SubscriptionChanges`；資格過期不能認購；取消 offering 一併取消認購；權限：投資人看不到別人的認購、看不到 `REVIEWING` 的 bond、看不到審核紀錄與 `ENCRYPTED` 文件，發行方看不到別家的認購簿 |
 | 本機 HTTP | 用簽好的 token 打 GraphQL：投資人、另一家投資人、發行方、別家發行方、admin（有／沒有 `VIEW_OFFERINGS`）；文件下載依 D6 的結果 |
 | 回歸 | M1–M5 整合測試、`yarn test`、三個 repo 的 build |
 | 端對端 | 本機 api＋app＋admin（headless Chrome）：發行方設定條件 → 開放 → 兩家投資人認購、修改、取消 → 截止 → 發行方與 admin 看認購簿。M3、M4 有做，M5 沒做，M6 投資人畫面多，建議要做 |
