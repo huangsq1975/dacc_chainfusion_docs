@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`、`digiquick-admin`（`digiquick-app` 不用改：發行方列表已會顯示 `CONTRACT_SETUP` 的「Setting Up Contract」）
 - 分支：兩個 repo 都是 `v2/feature/m5-cmtat-contract-setup`（從 `origin/v2/develop` 開；api 基準 `2a6bc74`、admin 基準 `fe3c009`，已含 M0–M4）
-- Commit：api `f00f967 feat: CMTAT contract setup of cold-wallet bonds (M5)`；admin `0c36f00 feat: CMTAT contract setup panel for cold-wallet bonds (M5)`
+- Commit：api `f00f967 feat: CMTAT contract setup of cold-wallet bonds (M5)`、`0026a5c fix: start the CMTAT setup of bonds confirmed before M5`；admin `0c36f00 feat: CMTAT contract setup panel for cold-wallet bonds (M5)`、`2e2856c fix: REFRESH reloads the setup status too; start setup of pre-M5 bonds`（第一輪 review 修正，見第 6 節）
 - PR：[digiquick-api#57](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/57)、[digiquick-admin#125](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/125)，base 都是 `v2/develop`，說明互相連結
-- 狀態：等待 review 與合併（兩個 PR 要一起合併）
+- 狀態：第一輪 review 的兩個問題已修正（第 6 節），PR 說明已更新；等待重新檢查與合併（兩個 PR 要一起合併）
 
 M5 估算 8 人天（後端 5、admin 3）：
 
@@ -110,7 +110,7 @@ core/cmtat/
 | 項目 | 結果 |
 | --- | --- |
 | api `yarn test` | 179 tests 全過；新增 15 個單元測試：referenceId、部署九個欄位（USDSN27 範例）、六個角色與錢包、條款上傳結果分流（201、429、5xx、401、retryable、連不上、次數用完、413／400／403／404）、意圖到設定狀態、鏈上角色檢查（錢包不對、還沒生效、缺角色） |
-| 合約建立整合測試（真的 Postgres + mock server，`core/cmtat/test`） | 9 個情境全過：確認後自動完成（條款 → 部署 → 六個角色依序 → 確認 `READY`；檢查送給 Aegis 的 body、條款 `isPublic: false` 與檔案 hash、代幣用的條款 ID、送出順序）；角色指派撞到 409（`MOCK_ROLE_LOCK_MS`）用同一個 referenceId 重送；條款上傳暫時失敗後重試；條款檔案不見 → `FAILED` → 補回檔案後重新開始；角色被拒 → 例外佇列換 referenceId 重送 → `READY`；角色被拒並關閉 → `FAILED` → 重新開始只補那一個角色；部署被拒並關閉 → 重新開始用同一份條款重新部署；漏掉事件時 cron 推進到 `READY`；同一檔 bond 不能確認兩次 |
+| 合約建立整合測試（真的 Postgres + mock server，`core/cmtat/test`） | 9 個情境全過（第一輪 review 後 11 個，見第 6 節）：確認後自動完成（條款 → 部署 → 六個角色依序 → 確認 `READY`；檢查送給 Aegis 的 body、條款 `isPublic: false` 與檔案 hash、代幣用的條款 ID、送出順序）；角色指派撞到 409（`MOCK_ROLE_LOCK_MS`）用同一個 referenceId 重送；條款上傳暫時失敗後重試；條款檔案不見 → `FAILED` → 補回檔案後重新開始；角色被拒 → 例外佇列換 referenceId 重送 → `READY`；角色被拒並關閉 → `FAILED` → 重新開始只補那一個角色；部署被拒並關閉 → 重新開始用同一份條款重新部署；漏掉事件時 cron 推進到 `READY`；同一檔 bond 不能確認兩次 |
 | M1、M3、M4、M2 整合測試 | 15、15、14、35 個全過（M4 改了確認後狀態的測試，見第 1 節） |
 | 本機啟動 main（Node 16） | `restartCmtatContractSetup`：有 `MANAGE_ASSETS` 的 admin 到達服務（回「沒有合約設定」），只有 `VIEW_ASSETS` 的 admin 與 customer 都是 Permission error；`assets` 查 `cmtatSetup` 正常 |
 | `yarn build main`、`yarn build listener`、`tsc --noEmit`、eslint | 通過（eslint 只有整合測試的 non-null assertion warning，跟 M1、M3 一樣） |
@@ -135,13 +135,29 @@ yarn test core/cmtat/test
 - 資料庫 migration：`1789000006000-AddCmtatTokens`，新增一張表，啟動時自動執行，不需要手動處理。
 - 沒有新的環境變數。
 - api 與 admin 兩個 PR 要一起合併、一起部署。api 先上、admin 還是舊版時，合約建立照常進行，只是 admin 看不到面板、不能重新開始。
-- 已經在 `APPROVED`（M4 上線後、M5 上線前確認）的冷錢包 bond 不會自動開始建立合約，也沒有入口補建。上線前先查有沒有這種 bond（`SELECT "assetId" FROM "BondAssets" WHERE "issuanceStatus" = 'APPROVED'`），有的話要另外處理。
+- M4 上線後、M5 上線前已確認（`APPROVED`、沒有 `CmtatTokens`）的冷錢包 bond：listener cron 會在一分鐘內自動補建合約設定（第 6 節），admin 也可以在列表按「START CMTAT SETUP」立刻開始。不需要手動處理。
 
 ## 5. 待決定與後續
 
 - [ ] **向 Aegis 確認**條款上傳的 `isPublic` 代表什麼（條款連結是否公開、是否影響鏈上 terms 的 uri）。目前填 `false`。
 - [ ] **向 Aegis 確認**正式環境的條款上傳限制與錯誤碼（目前照 mock：≤ 10,000,000 bytes、`%PDF`、413 `PAYLOAD_TOO_LARGE`）。
 - [ ] M6：認購開始日到達且 `CmtatTokens.status = READY` 時推進 `OPEN_FOR_SUBSCRIPTION`。
-- [ ] M5 上線前已在 `APPROVED` 的冷錢包 bond（第 4 節）：需要時加 admin 入口補建合約。
 - [ ] 發行方 APP 目前只看得到「Setting Up Contract」，看不到合約地址。之後要給發行方看時，`cmtatSetup` 的權限要放寬。
 - [ ] 新權限項（例如 CMTAT 發行專用權限）沿用 `VIEW_ASSETS`／`MANAGE_ASSETS`，排進 M11。
+
+## 6. Review 修正
+
+### 第一輪（2026-12-02）
+
+reviewer 審查 api `f00f967`、admin `0c36f00`，在本機 PostgreSQL 重現兩個問題，暫緩合併。修正在 api `0026a5c`、admin `2e2856c`，兩個 PR 說明已更新。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| 高：M4 已確認的 bond 無法進入 M5 合約建立。升級後 bond 停在 `APPROVED`、沒有 `CmtatTokens`；cron 不補建，admin 的重新開始也拒絕（「沒有合約設定」） | 合約設定只在確認的交易內建立；M5 上線前確認的 bond 錯過了這一步，cron 只處理已有設定的 bond | `CmtatSetupService.startMissing()`：找出冷錢包、`APPROVED`、沒有設定的 bond，跟確認時一樣先鎖 bond 再鎖冷錢包客戶，`APPROVED → CONTRACT_SETUP`（event `CONTRACT_SETUP_STARTED`，note 註明是 M5 之前確認的）並建立設定，之後照正常流程。listener cron 每輪先跑這一步；`restartCmtatContractSetup` 對沒有設定的 `APPROVED` bond 改成立刻開始（actor 記 admin、`restartedBy`），並馬上觸發條款上傳。用程式而不是 migration，兩次部署之間確認的 bond 也涵蓋。admin 列表對這種 bond 顯示「START CMTAT SETUP」 |
+| 中：admin 面板的 REFRESH 只更新請求清單，合約狀態與角色仍是舊資料（請求已 `COMPLETED`，面板仍顯示 `GRANTING_ROLES`） | 面板的合約狀態來自 bond 列表（`assets` 查詢），REFRESH 只 refetch 請求 | 共用的 `VaultRequestList` 的 REFRESH 改成同時 refetch 請求與呼叫端傳入的查詢（CMTAT 面板：`assets`；開戶視窗：公司查詢，同樣的問題一起修） |
+
+回歸測試：
+
+- 新增 2 個整合測試：M4 方式確認的 bond 由 cron 補建並完成到 `READY`（發行方取消的 bond 不受影響、第二輪不重複建立）；admin 重新開始立刻開始（不是 `APPROVED` 的 bond 仍拒絕）。把 `startMissing` 從 cron 與重新開始拿掉時兩個都失敗（`Received: "APPROVED"`），修正後通過。
+- REFRESH：用 admin 的 `@apollo/client` 建立快取重現（`assets` 第一次回 `GRANTING_ROLES`、之後回 `READY`）：舊做法 refresh 後請求 `COMPLETED`、面板 `GRANTING_ROLES`；新做法面板 `READY`。
+- 修正後：api `yarn test` 179 個、合約建立整合測試 11 個、M4 整合測試 14 個、`yarn build main`、`yarn build listener`、eslint 都通過；admin `yarn lint`、`yarn build`、改動檔案 `eslint --max-warnings 0` 通過。
