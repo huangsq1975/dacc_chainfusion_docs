@@ -150,7 +150,12 @@ yarn test core/cmtat/test
 3. **app**：My Holdings 下方紀錄區在沒有資料時很窄；改成固定寬度。
 4. My Holdings 表格加了 Transfer 欄後在 1400px 寬的視窗需要左右捲動（沒有改）。
 
-第 1–3 項已 commit：admin `275ba98`、app `9edfae4`（lint、`yarn build`、pre-commit 通過）。第 1 項在瀏覽器確認過；第 2、3 項還沒有在瀏覽器重新確認。
+第 1–3 項已 commit：admin `275ba98`、app `9edfae4`（lint、`yarn build`、pre-commit 通過）。第 1 項在瀏覽器確認過；第 2 項之後也在瀏覽器確認過。
+
+複審（`275ba98`）再找到：列表刷新時有新的 bond 插在上方，已開啟的存續視窗會換到另一檔 bond、草稿被清掉。原因是共用的 `Table` 用列的位置當 React key。修正：
+
+- admin `c2f039f`：`Table` 加上選用的 `rowKey`；存續列表用 `assetId`，已有資料時重新載入不換成轉圈。瀏覽器重現：暫時把 USDSN2 移出列表、開 USDSN1 的視窗打草稿、放回 USDSN2 後 refetch → 舊版視窗變成 USDSN2、草稿消失；新版停在 USDSN1、草稿保留。
+- app `49d17f4`：同類問題。My Holdings 的欄位在 render 時建立，加上位置當 key，持倉多一檔時 TRANSFER 視窗會關掉、草稿消失。欄位改放模組層級（`TransferBtn` 改靠 `refetchQueries`），持倉用 `assetId`、發行方 bond 列表用 asset id 當 `rowKey`。瀏覽器重現（舊版視窗關掉）並確認修正。
 
 ## 3.1 複審修正（api `5b9b8e3`、`a43733c`）
 
