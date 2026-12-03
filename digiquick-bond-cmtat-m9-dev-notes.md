@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`、`digiquick-app`、`digiquick-admin`
 - 分支：三個 repo 都是 `v2/feature/m9-bond-register`，從 `origin/v2/develop` 開（api `34f1c92`、app `f643a84`、admin `2ae45af`，已含 M8）
-- Commit：api `9d276d4 feat: bond register and three-way reconciliation (M9)`、app `4069e59 feat: bond holders for issuers and holdings for investors (M9)`、admin `165bd5f feat: bond register and reconciliation for operations (M9)`
+- Commit：api `9d276d4 feat: bond register and three-way reconciliation (M9)`、app `4069e59 feat: bond holders for issuers and holdings for investors (M9)`、admin `165bd5f feat: bond register and reconciliation for operations (M9)`；review 第一輪修正 api `b78e4a4`（第 6 節）
 - PR：[digiquick-api#61](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/61)、[digiquick-app#137](https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/137)、[digiquick-admin#129](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/129)，base 都是 `v2/develop`，說明互相連結（三個要一起合併）
-- 狀態：已開 PR，等待審查與合併；lint、build、完整測試通過，畫面沒有在瀏覽器實際操作過
+- 狀態：已開 PR；review 第一輪的兩個問題已修正並 push（第 6 節），等待重新審查與合併；lint、build、完整測試通過，畫面沒有在瀏覽器實際操作過
 
 M9 估算 11.5 人天，加上估算沒涵蓋的約 1 人天：
 
@@ -156,3 +156,24 @@ mock server 那組原本用客戶端限流每分鐘 120 次（跟正式環境的
 - [ ] 告警只有 log `error`；email 在 M11。
 - [ ] 轉讓（`TRANSFER`）、贖回（`REDEEM`）異動在 M10。
 - [ ] 既有問題（不是這次的改動）：admin `useUpdateAssetTimeInterval` 的變數型別（M7 已記錄）；commit 的 `api.graphql` 落後 `v2/develop`（其他功能沒有重新產生）。
+
+## 6. Review 修正
+
+### 第一輪（2026-12-03）
+
+複審重現兩項 P1，三個 PR 都沒有合併。兩項都只改 api（`b78e4a4`），GraphQL schema 不變，app、admin 不用改。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| P1：較舊的對帳結果可錯誤觸發發行。較新的對帳已發現不一致，但較早開始、較晚完成的 `MATCHED` 對帳仍把 bond 從 `SETTLING` 推進 `ISSUED` | 「最新一次對帳」用 `id` 排序，`id` 是存檔時才給的；`issueIfSettled` 只檢查登記冊有沒有變，沒有檢查有沒有更新的讀數 | 「最新」改成**最後開始**的對帳（`startedAt` 再 `id`），因為它最後讀冷錢包與鏈。`issueIfSettled` 在鎖住 bond 後要求這次對帳就是最新的，否則只 log warn、不發行。對齊、快照、畫面都用同一個「最新」，所以較舊的結果也不能拿來對齊 |
+| P1：缺少冷錢包帳面餘額時，對齊可錯誤沖銷持倉。鏈上為 0、冷錢包沒回 `confirmedAmount` 時，對齊成功把 300,000 沖成 0 | `compareHoldings` 把託管錢包缺少的 `confirmedAmount` 當成 `'0'`，對齊的檢查因此看到「帳 = 鏈 = 0」 | 託管錢包缺少帳面餘額時保留 null：這一列一定不一致（即使登記冊等於鏈上），`alignmentBlocker` 回「did not report both its ledger and chain amounts」，不能對齊。沒有登記、鏈上為 0、也沒有帳面餘額的錢包照舊不列出 |
+
+測試：
+
+- 單元測試加 1 個（缺少帳面餘額：鏈上 0 → 不一致且不能對齊；登記冊 = 鏈上 → 仍不一致；空錢包不列出）。
+- Postgres 整合測試加 2 個，重現 review 的情境：(1) 較舊的對帳讀完冷錢包後停住，較新的對帳發現強制轉移並先存檔，較舊的 `MATCHED` 晚完成 → bond 仍是 `SETTLING`、最新的是較新那次、較舊的不能對齊；之後新的對帳一致 → `ISSUED`。(2) 鏈上 0、沒有帳面餘額 → `MISMATCHED`、不能對齊、登記冊仍是 300,000。
+- 把三個檔案換回修正前的版本，這 3 個新測試都失敗；修正後通過。
+- 完整測試：Node 16 共 29 個 suite、302 個測試全過；Node 18（mock server）3 個 suite、53 個測試全過。`yarn lint`、`yarn build main`、`yarn build listener` 通過。
+
+剩下的情況（沒有改）：較舊的對帳在較新的對帳**存檔之前**就完成並發行，這時它是當下唯一的讀數，仍會 `ISSUED`；之後較新的對帳若不一致，會照一般流程告警並顯示差異。要完全排除，需要對帳期間鎖住 bond（會讓 holders 翻頁期間擋住交割），目前不做。
+
