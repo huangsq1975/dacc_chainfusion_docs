@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`、`digiquick-app`、`digiquick-admin`
 - 分支：三個 repo 都是 `v2/feature/m8-bond-settlement`，從 `origin/v2/develop` 開（api `1e65e2c`、app `4447e24`、admin `8ccdd40`，已含 M7）
-- Commit：api `3db953f feat: bond settlement and cancellation of unpaid allocations (M8)`、app `c9fe59d feat: bond settlement for issuers and investors (M8)`、admin `12e6b4a feat: bond settlement for operations (M8)`
+- Commit：api `3db953f feat: bond settlement and cancellation of unpaid allocations (M8)`、app `c9fe59d feat: bond settlement for issuers and investors (M8)`、admin `12e6b4a feat: bond settlement for operations (M8)`；review 第一輪修正 api `19a0379`（第 6 節）
 - PR：[digiquick-api#60](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/60)、[digiquick-app#136](https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/136)、[digiquick-admin#128](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/128)，base 都是 `v2/develop`，說明互相連結（三個要一起合併）
-- 狀態：已開 PR，等待 review 與合併；lint、build、完整測試通過（第 3 節），畫面沒有在瀏覽器實際操作過
+- 狀態：已開 PR；review 第一輪的兩個問題已修正並 push（第 6 節），等待重新審查與合併；lint、build、完整測試通過，畫面沒有在瀏覽器實際操作過
 
 M8 估算 12.5 人天，加上估算沒涵蓋的約 0.5 人天：
 
@@ -131,7 +131,7 @@ yarn test core/cmtat/test
 
 ## 4. 上線
 
-- 資料庫 migration：`1789000009000-AddSettlements`（三張新表、一個 trigger、`Allocations.status` 的 CHECK、`AllocationBooks` 一欄、`AdminAction` 一個值），啟動時自動執行。
+- 資料庫 migration：`1789000009000-AddSettlements`（三張新表、一個 trigger、`Allocations.status` 的 CHECK、`AllocationBooks` 一欄、`BusinessIntents.finalOnFailure` 一欄（review 第一輪加入）、`AdminAction` 一個值），啟動時自動執行。
 - 新權限 `CONFIRM_PAYMENTS`：既有環境在 migration 之後執行 `yarn run-script scripts/grant-admin-actions.ts "Super Admin" CONFIRM_PAYMENTS`，相關 admin 登出再登入；其他角色由營運決定。
 - 沒有新的環境變數。mint cron 沿用 `VAULT_RECONCILE_CRON_TIME`，只在設定了 `AEGIS_VAULT_API_BASE_URL` 時註冊。
 - 三個 PR 要一起合併、一起部署。
@@ -143,4 +143,25 @@ yarn test core/cmtat/test
 - [ ] 同時確認付款與註銷的測試三輪都只驗證「只有一個成功、資料一致」，哪一邊先拿到鎖沒有控制。
 - [ ] 三方對帳（DigiQuick、冷錢包 holders、鏈上）在 M9；`ISSUED` 目前只看 DigiQuick 的分配狀態。
 - [ ] 付款提醒、逾期註銷、已交付的 email 在 M11。
+- [ ] admin 例外佇列對已關閉為 `FAILED` 的 mint 請求仍顯示重送按鈕（按下由 API 拒絕並顯示訊息）；要不要隱藏另外決定。
 - [ ] 既有問題（不是這次的改動）：admin `useUpdateAssetTimeInterval` 的變數型別（M7 已記錄）；main 第一次在空資料庫啟動時 Mailgun 失敗會讓程序結束。
+
+## 6. Review 修正
+
+### 第一輪（2026-12-03）
+
+reviewer 審查 api `3db953f`、app `c9fe59d`、admin `12e6b4a`，重現兩個問題，三個 PR 暫緩合併。兩個都在本機重現。修正只在 api `19a0379`，已 push；api PR 說明加上「Review 修正（第一輪）」並留言回覆。app、admin 不用改（GraphQL schema 沒變）。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| P1 同一筆分配可能重複鑄幣：mint 被拒、admin 關閉例外 → 批次 `FAILED`、分配回到待送出；之後原請求仍可以重送（mock 接受），跟下一批同時交付 | D6 依賴「意圖 `FAILED` 就確定沒有 mint」，但 M1 的 `retry` 只看請求本身的狀態，不看意圖；新 referenceId 的重送會掛回同一個意圖，讓它回到 `IN_PROGRESS`，而批次已結束、不再同步 | `BusinessIntents` 加 `finalOnFailure`（預設 `false`，其他意圖不受影響），mint 意圖設為 `true`。這種意圖一旦 `FAILED`：`retry`（新舊 referenceId）拒絕（「… has failed and was closed; it cannot be resent.」）、Aegis 最終狀態觸發的自動重送不建立、`appendRequests` 拒絕、`recomputeIntents` 不再改它的狀態。鎖的順序同 `recomputeIntents`（請求 → 意圖）。要再交付只能從交割頁開新批次 |
+| P2 無效到帳日中斷付款確認：`2026-13-01` 拋 `RangeError`，沒有回傳欄位錯誤 | `isCalendarDate` 先 `new Date(...).toISOString()`；不存在的月份或日期是 Invalid Date，`toISOString()` 會拋錯（`2026-02-30` 會進位成 3 月，所以原本的測試沒抓到） | `isCalendarDate` 先檢查 `getTime()` 不是 `NaN`。M6 發行條件交割日（`offering.ts`，已在 `v2/develop`）是同樣寫法，改成共用這個函式 |
+
+驗證：
+
+- P2：用修正前的程式跑重現測試得到 `RangeError: Invalid time value`，修正後回 `Received date must be a date (YYYY-MM-DD).`。單元測試加上 `2026-13-01`、`2026-00-10`、`2026-12-32`、`2026-12-00`（到帳日）與 `2027-13-01`、`2027-00-10`（交割日）。
+- P1：交割整合測試（Postgres）新增 1 個：被拒 → 關閉例外 → 批次 `FAILED` → 新、舊 referenceId 重送都被拒、意圖仍 `FAILED`（`finalOnFailure = true`）、請求只有 1 筆 → 新批次完成 → `ISSUED`、批次 `FAILED`、`COMPLETED`。暫時拿掉檢查時這個測試失敗（重送被接受，`supersededById: 3`），恢復後通過。mock server 的 M8 測試（mint 被拒並關閉）也加上：對 mock 重送被拒、請求只有 1 筆，最後餘額 200,000（只交付一次）。交割整合測試共 9 個全過。
+- 完整測試：Node 16 28 個 suite、279 個測試通過（mock server 那 3 個 suite 跳過）；Node 18 mock server 的 3 個 suite、50 個測試通過。
+- `yarn lint`、`yarn build main`、`yarn build listener` 通過。
+
+上線補充：migration 仍是 `1789000009000-AddSettlements`（還沒上線，直接加一欄），沒有新的環境變數，GraphQL schema 沒變。三個 PR 仍要一起合併、一起部署。
