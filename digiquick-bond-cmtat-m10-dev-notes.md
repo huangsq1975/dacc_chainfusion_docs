@@ -113,7 +113,7 @@ M10 估算 14 人天，加上估算沒涵蓋的約 0.5 人天：
 | admin、app：`yarn build`、pre-commit 的 `eslint --max-warnings 0`、prettier、`tsc --noEmit` | 通過 |
 | 前端新的 GraphQL 操作對 `api.graphql` 檢查 | admin 10 個、app 4 個全對 |
 | 用 token 打 GraphQL 檢查權限 | **這次沒有做**（M9 有做）；權限沿用 M7–M9 的 `adminCan`、`issuerActor`、投資人檢查，整合測試只測服務層 |
-| 畫面 | **沒有**在瀏覽器實際操作 |
+| 畫面 | 用 headless Chrome（puppeteer）在暫存資料庫 `digiquick_m10_ui_it` 上操作過，見下面「瀏覽器測試」 |
 
 整合測試的執行方式（資料庫名稱必須以 `_it` 結尾；mock server 那組要用 Node 18）：
 
@@ -127,7 +127,38 @@ VAULT_IT_MOCKSERVER_DIR=../mockserver \
 yarn test core/cmtat/test
 ```
 
-**本機資料庫**：這次為了產生 schema 與跑 codegen，`yarn migration:run` 直接用了 `ormconfig.json` 指向的本機 `digiquick`（M9 用的是暫存資料庫 `digiquick_m9_local`）。本機 `digiquick` 原本停在 `AddFigiToBondAssetTable1789000000000`，這次一起執行了 M1–M10 的 11 個 migration（`CreateVaultTables1789000001000` 到 `AddBondLifecycle1789000011000`）。啟動 main 時只讀了既有的權限與 super admin，沒有寫入。要還原的話執行 `yarn migration:revert` 11 次。
+**本機資料庫**：這次為了產生 schema 與跑 codegen，`yarn migration:run` 直接用了 `ormconfig.json` 指向的本機 `digiquick`（M9 用的是暫存資料庫 `digiquick_m9_local`）。本機 `digiquick` 原本停在 `AddFigiToBondAssetTable1789000000000`，這次一起執行了 M1–M10 的 11 個 migration（`CreateVaultTables1789000001000` 到 `AddBondLifecycle1789000011000`）。啟動 main 時只讀了既有的權限與 super admin，沒有寫入。之後已經用 `yarn migration:revert` 11 次還原，本機 `digiquick` 回到 `AddFigiToBondAssetTable1789000000000`。
+
+### 瀏覽器測試
+
+環境：mock server（4010）、main（4199）、listener，都接暫存資料庫 `digiquick_m10_ui_it`；app（3001）、admin（3002）用 `next dev` 指向本機 API。
+
+| 流程 | 結果 |
+| --- | --- |
+| app：投資人 A 在 My Holdings 按 TRANSFER | 數量不合（剩下低於最低持有、受讓人低於最低持有）時顯示錯誤；正確數量送出後「Transfers」出現待核准，可撤回 |
+| admin：Bond Lifecycle 核准轉讓 | 完成；登記冊兩筆 `TRANSFER`、對帳 `MATCHED`（`LIFECYCLE`），mock 餘額一致 |
+| admin：新資訊、新條款（上傳 PDF）由 admin1 提出、admin2 核准 | 都完成；bond 的條款名稱與資訊更新，mock 的 token 也更新；提出的人看不到核准按鈕 |
+| admin：依記錄日快照記錄付息 | 完成；admin、發行方、投資人 A 看到的金額正確 |
+| listener：到期 | `repaymentDate` 是今天的 bond 由 cron 改成 `MATURED`，My Holdings 的 TRANSFER 變成「—」 |
+| admin：逐個錢包確認本金、銷毀 | 三位小數的金額不能送出；`BATCH_BURN` 完成後 `REDEEMED` |
+| app：投資人 A、C 的紀錄，發行方的 LIFECYCLE 視窗 | 資料正確 |
+
+找到的畫面問題：
+
+1. **admin**：每次操作後 Bond Lifecycle 視窗會自己關掉。原因是 `LifecycleTable` 的欄位 render 函式寫在元件裡面，列表 refetch 時按鈕被重新 mount。改成放在模組層級後，連續操作視窗都保持開著。
+2. **app**：已撤回的變更顯示「completed 時間」（API 的 `completedAt` 是結束時間，不分結果）。改成依狀態顯示（completed／withdrawn／rejected／failed）。
+3. **app**：My Holdings 下方紀錄區在沒有資料時很窄；改成固定寬度。
+4. My Holdings 表格加了 Transfer 欄後在 1400px 寬的視窗需要左右捲動（沒有改）。
+
+第 1–3 項的修改在本機分支，**還沒有 commit**；第 2、3 項還沒有在瀏覽器重新確認。
+
+## 3.1 複審修正（api `5b9b8e3`）
+
+複審重現兩個缺陷，已修正：
+
+- **P1 重複入冊**：鏈上已完成、DigiQuick 還沒收到結果時，admin 先「對齊登記冊」（M9 D7 的 `ADJUSTMENT`），之後收到的完成又寫一次同一筆異動（轉讓雙方 100,000／400,000，應為 200,000／300,000；銷毀後 −300,000）。修正：`RegisterService.align` 在這檔 bond 有 `IN_PROGRESS` 或 `ATTENTION_REQUIRED` 的 mint 批次（M8）、`IN_PROGRESS` 的轉讓、`IN_PROGRESS` 或 `ATTENTION_REQUIRED` 的銷毀批次時拒絕對齊（`RegisterRepo.openRegisterOperations`），只由完成時入冊。三者的完成與對齊都拿同一個 bond 鎖，所以檢查和寫入之間不會插進別的。M8 的 mint 也有同樣的問題，一起擋。
+- **P2 多筆轉讓低於最低持有**：`transferErrors` 原本只用「持有 − 這一筆」檢查最低持有。改成「持有 − 自己其他未結束的轉出 − 這一筆」；受讓方用「持有 − 自己未結束的轉出 + 這一筆」。申請與核准都檢查（核准時排除自己）。
+- 測試：單元測試 1 個；Postgres 整合測試 2 個（對齊在 mint、轉讓、銷毀進行中被拒，完成後登記冊 200,000／400,000、最後歸零 `REDEEMED`；兩筆轉讓合計會低於最低持有被拒、核准時再檢查）。這兩個整合測試在舊程式失敗、新程式通過。Node 16：31 個 suite、331 個測試全過；Node 18（mock server）：3 個 suite、57 個測試全過；lint、`build main`、`build listener` 通過。
 
 ## 4. 上線
 
