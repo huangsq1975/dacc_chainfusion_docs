@@ -56,7 +56,7 @@ M10 估算 14 人天，加上估算沒涵蓋的約 0.5 人天：
 
 ### 程式
 
-- `core/lifecycle/models/lifecycle.ts`（純邏輯）：轉讓數量檢查、referenceId（`dq-xfer-<id>-al`、`dq-xfer-<id>`、`dq-terms-<id>`、`dq-info-<id>`、`dq-burn-<batchId>`）與 body、intent 狀態對應、到期判斷、金額格式、付息明細檢查、`unitsToAmount`（最小單位 → 含小數的 token 數量）。
+- `core/lifecycle/models/lifecycle.ts`（純邏輯）：轉讓數量檢查、referenceId（`dq-xfer-<id>-al`、`dq-xfer-<id>`、`dq-terms-<id>`、`dq-info-<id>`、`dq-burn-<batchId>`）與 body、intent 狀態對應、到期判斷、金額格式、付息明細檢查。送給冷錢包的數量用 `core/register/models/register.ts` 的 `toAmount`（最小單位 → 含小數的 token 數量，來自 #63）。
 - `LifecycleRepo`：bond（含 offering 的最低持有與倍數、token、發行方 client）、受讓人查詢、變更、贖回、批次、付息。
 - `LifecycleChangeService`：申請、提出、核准、退回、撤回；`@OnEvent(INTENT_CHANGED)` 與 cron 的 `syncActive` 跟進結果；到期時退回待核准的轉讓。
 - `RedemptionService`：`runMaturity`、`confirmPayment`、`sendBurn`、`syncBurnBatch`、`recordCoupon`。
