@@ -103,9 +103,9 @@ M10 估算 14 人天，加上估算沒涵蓋的約 0.5 人天：
 
 | 項目 | 結果 |
 | --- | --- |
-| api 完整 `yarn test --runInBand`（所有整合測試接本機 Postgres） | Node 16：31 個 suite、322 個測試全過；Node 18（mock server 那組 3 個 suite）：56 個測試全過 |
-| 單元測試 `core/lifecycle/models/lifecycle.spec.ts` | 12 個：轉讓數量檢查（倍數、最低持有雙方、可轉數量扣凍結與保留）、referenceId 與 body、intent 狀態對應、到期判斷、本金與付息金額、付息明細、`unitsToAmount` |
-| 存續整合測試（Postgres，`core/lifecycle/test/lifecycle.integration.spec.ts`，假的冷錢包） | 6 個：新受讓人 allowlist → `BURN_AND_MINT` → 兩筆 `TRANSFER` → 對帳 `MATCHED`（`LIFECYCLE`）、各種數量錯誤、受讓人找不到時同一個錯誤、待核准的轉讓保留數量、投資人雙方看到的資料、已知 allowlist 的受讓人直接轉；轉讓失敗不寫登記冊、撤回、退回要備註、凍結與部分凍結與暫停、受讓人資格過期不能核准；條款與資訊要另一位 admin、同時只能一筆、鏈上完成才更新 bond 與文件、發行方看不到檔案與帳號；付息：明細要齊、付息日範圍、同一快照一次、trigger 擋改刪、admin 與投資人看到的金額；到期 → 待核准的轉讓被退回、`MATURED` 後不能轉讓或提出、本金確認的錯誤、批次失敗放回、`REDEEM` 後仍有持倉留 `MATURED`、全部銷毀 → `REDEEMED`；確認後登記冊變了 → 不能銷毀 |
+| api 完整 `yarn test --runInBand`（所有整合測試接本機 Postgres） | Node 16：31 個 suite、322 個測試全過；Node 18（mock server 那組 3 個 suite）：56 個測試全過。merge #63 並改用 `toAmount` 後：Node 16 共 328 個、Node 18 共 57 個全過 |
+| 單元測試 `core/lifecycle/models/lifecycle.spec.ts` | 11 個（換算改由 `register.spec.ts` 的 `toAmount` 測試涵蓋）：轉讓數量檢查（倍數、最低持有雙方、可轉數量扣凍結與保留）、referenceId 與 body、intent 狀態對應、到期判斷、本金與付息金額、付息明細 |
+| 存續整合測試（Postgres，`core/lifecycle/test/lifecycle.integration.spec.ts`，假的冷錢包） | 6 個：新受讓人 allowlist → `BURN_AND_MINT` → 兩筆 `TRANSFER` → 對帳 `MATCHED`（`LIFECYCLE`）、各種數量錯誤、受讓人找不到時同一個錯誤、待核准的轉讓保留數量、投資人雙方看到的資料、已知 allowlist 的受讓人直接轉；轉讓失敗不寫登記冊、撤回、退回要備註、凍結與部分凍結與暫停、受讓人資格過期不能核准；條款與資訊要另一位 admin、同時只能一筆、鏈上完成才更新 bond 與文件、發行方看不到檔案與帳號；付息：明細要齊、付息日範圍、同一快照一次、trigger 擋改刪、admin 與投資人看到的金額；到期 → 待核准的轉讓被退回、`MATURED` 後不能轉讓或提出、本金確認的錯誤、批次失敗放回、`REDEEM` 後仍有持倉留 `MATURED`、全部銷毀 → `REDEEMED`；確認後登記冊變了 → 不能銷毀；`decimals` = 4 時轉讓與銷毀送出 token 數量（10、20、30），登記冊仍記 units |
 | M9 migration 補寫測試 | 改成 undo 兩次（M10、M9）再重跑，照常通過 |
 | mock server 整合測試（加在 `core/cmtat/test`） | 3 個：`SET_ALLOWLIST` → `BURN_AND_MINT`，mock 的餘額與 allowlist 跟登記冊一致、對帳 `MATCHED`；新條款上傳 + `SET_TERMS` 與 `SET_INFORMATION`，mock 的 token 與 `BondAssets` 都更新；到期 → 兩個錢包確認本金 → `BATCH_BURN` → mock `totalSupply` 0 → `REDEEMED`。原本的 23 個照常通過 |
 | `yarn lint`、`yarn build main`、`yarn build listener`、`tsc --noEmit` | 通過；eslint 只有整合測試的 non-null assertion warning（跟之前一樣） |
@@ -142,7 +142,7 @@ yarn test core/cmtat/test
 - [ ] D0–D16 是 AI 照建議採用的，請 review 時確認，特別是：D2 用公司註冊號碼指定受讓人、D5 用登記冊判斷受讓人是否已在 allowlist、D8 核准時同步上傳條款、D10 到期時自動退回待核准的轉讓、D11 本金確認後持倉變了就不能銷毀、D14 付息不計算。
 - [ ] **換錢包沒做**（D3）：每個客戶只有一個託管錢包（`VaultWallets` 在 client＋用途唯一），需要時要先決定多錢包的模型。
 - [ ] **利息計算沒做**：付息只記錄實付金額；由誰計算待定（改動說明第 10 節）。
-- [x] **既有問題（M8，不是這次的改動）**：M8 mint 送給冷錢包的 `amount` 直接用最小單位，`decimals` > 0 的 token 會鑄出 10^decimals 倍。另開 [digiquick-api#63](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/63)（`v2/fix/m8-mint-decimals`）修正：新增 `toAmount`（M9 `toUnits` 的反向），mint 依 bond 的 `decimals` 換算；mock server 測試用 4 位小數的 token 走完 mint 到 `ISSUED`，換回舊寫法會失敗。M10 的轉讓與銷毀有自己的 `unitsToAmount`，結果相同；#63 先合併的話可以改用 `toAmount`。已經用舊程式 mint 過、`decimals` > 0 的 bond 要個別處理。
+- [x] **既有問題（M8，不是這次的改動）**：M8 mint 送給冷錢包的 `amount` 直接用最小單位，`decimals` > 0 的 token 會鑄出 10^decimals 倍。另開 [digiquick-api#63](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/63)（`v2/fix/m8-mint-decimals`）修正：新增 `toAmount`（M9 `toUnits` 的反向），mint 依 bond 的 `decimals` 換算；mock server 測試用 4 位小數的 token 走完 mint 到 `ISSUED`，換回舊寫法會失敗。#63 已 merge 進 M10 分支，M10 的轉讓與銷毀改用 `toAmount`（commit `668fe62`），原本的 `unitsToAmount` 刪除；建議 #63 先合併。已經用舊程式 mint 過、`decimals` > 0 的 bond 要個別處理。
 - [ ] 沒做的測試：用 token 打 GraphQL 檢查權限；headless Chrome 端對端；同一檔 bond 的轉讓與銷毀同時進行（到期後不能轉讓，進行中的轉讓會擋住該錢包確認本金）。
 - [ ] 轉讓、付息、贖回的 email 通知在 M11。
 - [ ] 既有問題（不是這次的改動）：admin `useUpdateAssetTimeInterval` 的變數型別（M7 已記錄）；commit 的 `api.graphql` 落後 `v2/develop`（其他功能沒有重新產生）。
