@@ -150,7 +150,7 @@ yarn test core/cmtat/test
 3. **app**：My Holdings 下方紀錄區在沒有資料時很窄；改成固定寬度。
 4. My Holdings 表格加了 Transfer 欄後在 1400px 寬的視窗需要左右捲動（沒有改）。
 
-第 1–3 項的修改在本機分支，**還沒有 commit**；第 2、3 項還沒有在瀏覽器重新確認。
+第 1–3 項已 commit：admin `275ba98`、app `9edfae4`（lint、`yarn build`、pre-commit 通過）。第 1 項在瀏覽器確認過；第 2、3 項還沒有在瀏覽器重新確認。
 
 ## 3.1 複審修正（api `5b9b8e3`、`a43733c`）
 
