@@ -5,9 +5,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo：`digiquick-api`、`digiquick-app`、`digiquick-admin`
 - 分支：三個 repo 都是 `v2/feature/m9-bond-register`，從 `origin/v2/develop` 開（api `34f1c92`、app `f643a84`、admin `2ae45af`，已含 M8）
-- Commit：api `9d276d4 feat: bond register and three-way reconciliation (M9)`、app `4069e59 feat: bond holders for issuers and holdings for investors (M9)`、admin `165bd5f feat: bond register and reconciliation for operations (M9)`；review 第一輪修正 api `b78e4a4`（第 6 節）
+- Commit：api `9d276d4 feat: bond register and three-way reconciliation (M9)`、app `4069e59 feat: bond holders for issuers and holdings for investors (M9)`、admin `165bd5f feat: bond register and reconciliation for operations (M9)`；review 第一輪修正 api `b78e4a4`、第二輪 api `1c7d140`（第 6 節）
 - PR：[digiquick-api#61](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/61)、[digiquick-app#137](https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/137)、[digiquick-admin#129](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/129)，base 都是 `v2/develop`，說明互相連結（三個要一起合併）
-- 狀態：已開 PR；review 第一輪的兩個問題已修正並 push（第 6 節），等待重新審查與合併；lint、build、完整測試通過，畫面沒有在瀏覽器實際操作過
+- 狀態：已開 PR；review 第一、二輪的問題已修正並 push（第 6 節），等待重新審查與合併；lint、build、完整測試通過，畫面沒有在瀏覽器實際操作過
 
 M9 估算 11.5 人天，加上估算沒涵蓋的約 1 人天：
 
@@ -175,5 +175,19 @@ mock server 那組原本用客戶端限流每分鐘 120 次（跟正式環境的
 - 把三個檔案換回修正前的版本，這 3 個新測試都失敗；修正後通過。
 - 完整測試：Node 16 共 29 個 suite、302 個測試全過；Node 18（mock server）3 個 suite、53 個測試全過。`yarn lint`、`yarn build main`、`yarn build listener` 通過。
 
-剩下的情況（沒有改）：較舊的對帳在較新的對帳**存檔之前**就完成並發行，這時它是當下唯一的讀數，仍會 `ISSUED`；之後較新的對帳若不一致，會照一般流程告警並顯示差異。要完全排除，需要對帳期間鎖住 bond（會讓 holders 翻頁期間擋住交割），目前不做。
+剩下的情況（沒有改）：較舊的對帳在較新的對帳**存檔之前**就完成並發行，這時它是當下唯一的讀數，仍會 `ISSUED`；之後較新的對帳若不一致，會照一般流程告警並顯示差異。要完全排除，需要對帳期間鎖住 bond（會讓 holders 翻頁期間擋住交割），目前不做。（第二輪修正了這一點的一部分：較新的結果不能在檢查與寫入**之間**存檔。）
+
+### 第二輪（2026-12-03）
+
+`b78e4a4` 通過第一輪的兩個重現案例，但複審再重現一項 P1 競態，三個 PR 都沒有合併。只改 api（`1c7d140`），schema 不變。
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| P1：對帳結果的寫入，跟發行、持倉對齊沒有共用同一個 bond 鎖。較新的不一致結果若在最後檢查之後、寫入之前提交，舊結果仍可把 bond 從 `SETTLING` 推進 `ISSUED`，也可把過時的調整寫進登記冊 | 第一輪的「是不是最新一次」檢查在鎖住 bond 的交易裡，但**存對帳結果**不拿這個鎖，所以較新的結果可以在檢查與 `ISSUED`（或 `ADJUSTMENT`）之間提交 | 每次對帳結果（含 `ERROR`）都在先鎖 bond（`BondAssets` 那列 `FOR UPDATE`）的交易裡寫入；對齊、mint 結果本來就拿同一個鎖。「登記冊有沒有變」「是不是最新一次」的檢查與 `SETTLING → ISSUED` 都跟存檔在同一個交易。holders 翻頁仍在鎖外，不會在讀冷錢包期間擋住交割 |
+
+測試：
+
+- Postgres 整合測試加 2 個，在最後一次「最新對帳」檢查時（發行或對齊的交易裡）啟動一次較新、不一致的對帳，給它 300 ms 提交：修正後它要等鎖，發行／對齊用的是檢查當時的結果，較新的結果之後才存（對齊的情況下，它因為讀到對齊前的登記冊而是 `MISMATCHED`「register changed」）。把對帳服務換回 `b78e4a4` 的版本，兩個都失敗（較新的結果在檢查期間提交）。
+- 完整測試：Node 16 共 29 個 suite、304 個測試全過；Node 18（mock server）3 個 suite、53 個測試全過。`yarn lint`、`yarn build main`、`yarn build listener` 通過。
+- review 提到的重現紀錄 `.m9-review/api-b78e4a4-review.log` 不在本機與遠端，修正是依 review 的描述做的。
 
