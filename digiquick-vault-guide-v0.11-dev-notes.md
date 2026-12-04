@@ -4,11 +4,11 @@
 - 依據：[串接指南 v0.11](digiquick-integration-guide-v0.11.md)（Dev 聯測草稿），與 [v0.7](digiquick-integration-guide-v0.7.md) 比對
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo 與分支：
-  - `mockserver`：`feature/guide-v0.11`，從 `origin/main`（`a10f22a`）開；commit `1c6e037 依串接指南 v0.11 更新 mock`
+  - `mockserver`：`feature/guide-v0.11`，從 `origin/main`（`a10f22a`）開；commit `1c6e037 依串接指南 v0.11 更新 mock`，審核修正 `885f261`（第 7 節）
   - `digiquick-api`：`v2/feature/vault-guide-v0.11`，從 `origin/v2/develop`（`62c2266`，已含 M11）開；commit `d43a8d9 冷錢包串接改依指南 v0.11：ALLOWLIST 給 custodian、簽最終的 request target`，審核修正 `ddeab4e`（第 6 節）
   - `dacc_chainfusion_docs`：e2e 腳本的 README 改以 v0.11 為準（PR #5 的 `aac8892`）
 - PR：[mockserver#1](https://github.com/huangsq1975/mockserver/pull/1)（base `main`）、[digiquick-api#65](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/65)（base `v2/develop`）、[dacc_chainfusion_docs#5](https://github.com/huangsq1975/dacc_chainfusion_docs/pull/5)，說明互相連結
-- 狀態：已開 PR。digiquick-api#65 第一次審核的 6 項已處理（5 項修正、1 項不改，第 6 節），等待再審。lint、build、完整測試通過；e2e 完整流程（開戶到贖回）在 mockserver、digiquick-api 的 v0.11 分支上 12/12 通過
+- 狀態：已開 PR。第一次審核的問題都已處理：digiquick-api#65 6 項（5 項修正、1 項不改，第 6 節）、mockserver#1 7 項（全部修正，第 7 節），等待再審。lint、build、完整測試通過；e2e 完整流程（開戶到贖回）在 mockserver、digiquick-api 的 v0.11 分支上 12/12 通過
 - **合併順序**：先 mockserver#1。digiquick-api#65 的 mockserver 整合測試需要 v0.11 的 mock（舊 mock 的 `ALLOWLIST` 在 maker，新設定會被拒）
 
 ## 0. v0.11 對 DigiQuick 的影響
@@ -81,20 +81,20 @@
 | 角色分工 | `ROLE_LAYOUTS['v0.11' \| 'v0.7']`；部署時把 `config.roleLayout`（`MOCK_ROLE_LAYOUT`，預設 `v0.11`）記在代幣上，角色檢查依代幣的分工。白名單由持有 `ALLOWLIST` 的錢包簽署，沒有人持有 → `CMTAT_ROLE_NOT_ASSIGNED` |
 | 查詢 | 代幣 `roles[]` 帶 `walletKind`（已指派 `ISSUER_WALLET`，未指派 null）；發行方 client 帶 `cmtatCustodianWallets: []` |
 | gas | `POST /mock/wallets/:walletId/gas {sufficient}`，或 referenceId 帶 `mock-no-gas` → 建單時 422 `INSUFFICIENT_GAS_FEE`。簽名錢包：部署、角色、`SET_*` 是 admin；白名單是 custodian；發行、銷毀是 maker；提領是投資人託管錢包 |
-| §3.6 代理 | 新檔 `src/ingress.js`：`forwardedTarget` 改寫後才路由與驗簽；`#` → 純文字 400；前綴不是 `/v1/`、`/healthz` → 純文字 404；`/v1/` 底下大小寫不符 → JSON 404 |
-| §3.7 請求內容 | 驗簽前檢查，400 帶 `details.reason`；JSON 語法錯誤、最上層不是物件或陣列 → 400 沒有 `details`；BOM 略過但簽章涵蓋 |
-| §3.8 入口 | 16 MB 以上純文字 413；`MOCK_INGRESS_RATE_LIMIT_PER_SEC` > 0 時依來源位址的純文字 429（`Retry-After: 1`）；都沒有 `X-Request-Id` |
+| §3.6 代理 | 新檔 `src/ingress.js`：`forwardedTarget` 改寫後才路由與驗簽；`#` → 純文字 400；改寫、解析後（含 `%2e`）的 path 前綴不是 `/v1/`、`/healthz` → 純文字 404（`/v1/../mock/state` 也是）；`/v1/` 底下大小寫不符 → JSON 404。`/mock/*` 不經過入口，但只限原始與解析後的 path 都在 `/mock/` 底下（`/mock/../v1/…` 要驗簽） |
+| §3.7 請求內容 | 找到路由後、驗簽前檢查（沒有對應路由時先回 404），400 帶 `details.reason`；JSON 語法錯誤、最上層不是物件或陣列 → 400 沒有 `details`；BOM 略過但簽章涵蓋 |
+| §3.8 入口 | 16 MB 以上純文字 413（`/mock/*` 回 JSON 413）；`MOCK_INGRESS_RATE_LIMIT_PER_SEC` > 0 時依來源位址的純文字 429（`Retry-After: 1`）；都沒有 `X-Request-Id`。計數放在 state，`/mock/reset` 清空 |
 | §3.9、§12 | 服務的每個回應帶 `Cache-Control: no-store`、`X-Request-Id`；`/healthz` 回 `{ success, data: { status: "ok" } }`，`MOCK_READY=false` → 503 |
-| 範例與文件 | `examples/vault-client.js` 改成 §3.3 的寫法；`examples/full-flow.js` 把 `ALLOWLIST` 給 custodian；README、`package.json` 版本改成 v0.11 |
+| 範例與文件 | `examples/vault-client.js` 改成 §3.3 的寫法（先接 base URL 與 path 再解析，保留 base URL 的 path 前綴；簽章從 `/v1` 開始）；`examples/full-flow.js` 把 `ALLOWLIST` 給 custodian；README、`package.json` 版本改成 v0.11 |
 
 - `/v1/me` 的欄位原本就跟 §9 一致，沒改。mock 的 `kytRequiredNetworks` 預設是全部網路，Dev 是 `[]`；要一樣時設 `MOCK_KYT_REQUIRED_NETWORKS=`（e2e 腳本有設）。
-- 新的設定都可以用 `PATCH /mock/config` 在執行中改（`roleLayout`、`ingressRateLimitPerSec`、`ready`）。
+- 新的設定都可以用 `PATCH /mock/config` 在執行中改（`roleLayout`、`ingressRateLimitPerSec`、`ready`），型別不對時回 400。
 
 ## 3. 測試
 
 | 項目 | 結果 |
 | --- | --- |
-| mockserver `npm test`（Node 18） | 12 通過，新增 5 個：v0.11 角色與舊分工代幣、gas、§3.6、§3.7、§3.8／§3.9／§12 |
+| mockserver `npm test`（Node 18） | 15 通過，新增 8 個：v0.11 角色與舊分工代幣、gas、§3.6、§3.7、§3.8／§3.9／§12，以及審核修正的 3 個（第 7 節） |
 | api `yarn lint`、`yarn build main`、`yarn build listener` | 通過 |
 | api 單元測試 | 286 通過；新增 `requestTarget` 6 個（含拒絕 `//`、`.`、`..`、`%2e`、`/v1/../healthz`）、入口 413／429 2 個、兩種分工 2 個 |
 | CMTAT 整合測試（Node 18，mockserver `feature/guide-v0.11`） | 31 通過。新增：新設定 `ALLOWLIST` 給 custodian、mock 上也是；`V0_7` 的設定授權與檢查都照舊分工；admin 錢包 gas 不足 → 例外佇列、同 referenceId 被擋、補足後 `-r1` 部署成功；migration 回填、CHECK，以及有 `V0_11` 已部署代幣時 `down()` 拒絕 |
@@ -135,3 +135,21 @@
 | 6 | entity 的預設值寫死 `'V0_11'` | 用 `CURRENT_ROLE_LAYOUT`；常數移到 entity |
 
 修正後 lint、兩個 build、所有測試再跑一次，結果見第 3 節。
+
+## 7. 審核修正（mockserver#1，`885f261`）
+
+第一次審核（code-review）找到 7 項，前 3 項建議合併前修：
+
+| # | 問題 | 處理 |
+| --- | --- | --- |
+| 1 | **不驗簽就能呼叫 `/v1`**：是否為控制端點改用原始 path 判斷，但 URL 解析會處理 `..`，`/mock/../v1/clients/{id}/cmtat/tokens/{t}/calls` 跳過入口、body 檢查、驗簽與 scope 直接建單（202）。改版前用解析後的 path 判斷，會回 401 | 原始與解析後的 path 都在 `/mock/` 底下才是控制端點；`/mock/../v1/…`（含 `%2e%2e`）回 401 |
+| 2 | 入口在改寫前檢查前綴，路由用改寫後的 path：`/v1/../mock/state` 打到控制端點、`/v1/../healthz` 回 200 | 改用改寫、解析後的 path 檢查前綴；路由也不讓 `/v1` 的請求配到 `/mock/` 路由 |
+| 3 | `examples/vault-client.js` 的 `new URL(path, baseUrl)` 吃掉 base URL 的 path 前綴 | 先接字串再解析；簽章扣掉前綴，從 `/v1` 開始（同改版前） |
+| 4 | 不存在的路由收到不合格的 body 回 400，不是 404 | 先確認路由，再檢查 body |
+| 5 | `/mock/*` 超過 16 MB 回入口的純文字 413 | 回 JSON 413 `PAYLOAD_TOO_LARGE` |
+| 6 | 入口限流的計數表只增不減，`/mock/reset` 不清空 | 放進 state（reset 清空、`/mock/state` 不列）；超過 256 筆時清掉過期的 |
+| 7 | `PATCH /mock/config` 不檢查 `ready`、`ingressRateLimitPerSec` 的型別（`"false"` 也收） | `ready` 必須是布林值，`ingressRateLimitPerSec` 必須是 >= 0 的整數 |
+
+- #1 只影響 mock，但會讓「不帶簽章要 401」的測試失去意義。
+- 新增 3 個測試涵蓋 7 項。reset 的測試第一次跑就遇到前一個測試在同一秒留下的計數（正是 #6），改成先清空、確認限流會擋、再確認 reset 後不擋。
+- 修正後 `npm test` 15/15；digiquick-api#65（`ddeab4e`）的 mockserver 整合測試 vault 22、CMTAT 31、開戶 15 全部通過；e2e 完整流程 12/12。
