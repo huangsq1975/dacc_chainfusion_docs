@@ -1,6 +1,6 @@
 # 冷錢包債券完整流程端到端測試
 
-在本機啟動 mockserver、digiquick-api 的 main 與 listener，用 GraphQL 從開戶一路跑到贖回。依據的是串接指南 v0.7（mockserver 目前實作的版本）。
+在本機啟動 mockserver、digiquick-api 的 main 與 listener，用 GraphQL 從開戶一路跑到贖回。依據的是串接指南 v0.11（mockserver `feature/guide-v0.11` 實作的版本）；在 v0.7 版的 mockserver 與 digiquick-api 上也能跑。
 
 ```bash
 cd dacc_chainfusion_docs/e2e/vault-full-flow
@@ -21,9 +21,9 @@ cd dacc_chainfusion_docs/e2e/vault-full-flow
 | 2 | 發行方、兩位機構投資人註冊，用驗證信的連結驗證 email | — |
 | 3 | KYC 審核、投資人資格審核 → 冷錢包開戶 | `client-requests` × 3、`wallets` × 6 |
 | 4 | admin 設定費率 → 發行方建立債券並上傳條款 PDF → 兩位 admin 核准 → 發行方鎖定費用並確認 | — |
-| 5 | CMTAT 合約設定，直到 READY | 條款上傳、`deployments`、`GRANT_ROLE` × 6 |
+| 5 | CMTAT 合約設定，直到 READY（v0.11：`ALLOWLIST` 給 custodian） | 條款上傳、`deployments`、`GRANT_ROLE` × 6 |
 | 6 | 發行方設定募集條款並排程 → 排程開放 → 兩位投資人認購 → 發行方提前截止 | — |
-| 7 | 發行方配售並送審 → admin 核准 | `BATCH_SET_ALLOWLIST` |
+| 7 | 發行方配售並送審 → admin 核准 | `BATCH_SET_ALLOWLIST`（v0.11 由 custodian 簽署） |
 | 8 | admin 確認兩筆款項 → 交割發行，債券 ISSUED | `BATCH_MINT` |
 | 9 | 投資人 A 轉讓 100 單位給 B → admin 核准 | `BURN_AND_MINT` |
 | 10 | 到期日改成今天 → listener 排程把債券轉成 MATURED | — |
@@ -73,13 +73,13 @@ listener 仍會照 `.env.main.local` 讀鏈上資料（舊 TokenFactory 流程�
 
 ## 這個測試的範圍
 
-- **依據 v0.7。** 角色是 maker 持有 `MINTER`、`BURNER`、`ALLOWLIST`。v0.11 把 `ALLOWLIST` 移到 custodian，mockserver 與 DigiQuick 更新後，第 5 步的角色摘要會跟著變。
+- **依據 v0.11。** maker 持有 `MINTER`、`BURNER`，custodian 持有 `ALLOWLIST`、`PAUSER`、`ENFORCER`、`ERC20ENFORCER`。第 5 步的角色摘要會印出實際分工；用 v0.7 的程式碼跑時 `ALLOWLIST` 是 maker。
 - **沒有涵蓋**：
   - 投資人外部地址與提領（v0.7 §7.2 ⑤⑥、§7.4），DigiQuick 尚未實作。
   - 轉讓給還不在 allowlist 上的投資人（會多一筆 `SET_ALLOWLIST`）。
   - Aegis 拒絕、`TECHNICAL_RETRY`、結果不明等異常情況，這些在 digiquick-api 的 mockserver 整合測試裡。
   - 前台、後台畫面。
-- **mockserver 的限制**：自動核准、沒有真的鏈、沒有 gas、不模擬代理改寫 request target，所以通過不代表能通過 Dev 聯測。
+- **mockserver 的限制**：自動核准、沒有真的鏈。gas 不足、代理改寫 request target、入口的 413／429 mockserver 有模擬，但本流程不觸發（在 digiquick-api 的整合測試裡）。通過不代表能通過 Dev 聯測。
 
 ## 檔案
 
