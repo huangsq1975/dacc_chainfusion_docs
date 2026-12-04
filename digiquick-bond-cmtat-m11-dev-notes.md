@@ -7,7 +7,7 @@
 - 分支：三個 repo 都是 `v2/feature/m11-notifications-permissions`，從 `origin/v2/develop` 開（api `3de9310`、app `7e8b611`、admin `1904d11`，已含 M10）
 - Commit：api `35b6702 feat: notifications and permissions (M11)`、app `c3f5766 feat: live notifications over graphql-ws (M11)`、admin `b0b0675 feat: add and edit permissions; labels for every admin action (M11)`
 - PR：[digiquick-api#64](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/64)、[digiquick-app#139](https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/139)、[digiquick-admin#131](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/131)，base 都是 `v2/develop`，說明互相連結（三個要一起合併）
-- 狀態：已開 PR，等待審查與合併。lint、build、完整測試通過；後端用 GraphQL／WebSocket 實測，admin 權限頁與 APP 推送在 headless Chrome 實際操作過
+- 狀態：已開 PR。第一次審核找到 3 個合併阻擋問題，已修正（第 6 節），等待再審。lint、build、完整測試通過；後端用 GraphQL／WebSocket 實測，admin 權限頁與 APP 推送在 headless Chrome 實際操作過
 
 M11 估算 7 人天：
 
@@ -125,3 +125,21 @@ M11 估算 7 人天：
 - email 量：開放認購寄給所有合格投資人公司的每個帳號，投資人多時注意 Mailgun 額度。
 - 沒做（開發流程第 1 節）：admin 的即時推送、APP 的通知中心、自訂要收哪些通知、刪除權限、依權限隱藏 admin 側邊欄。
 - 測試用的本機資料庫 `digiquick_m11_*_it` 已刪除。
+
+## 6. 審核修正（第一次審核，3 個合併阻擋問題）
+
+| # | 問題 | 原因 | 修正 |
+| --- | --- | --- | --- |
+| 1 | 後台撤權可能漏掉其他登入工作階段與其他 API 實例 | 「帳號已變更」只記在收到 `AccountUpdatedEvent` 的那個 API 程序的記憶體，該帳號第一次請求重新簽發 token 後就清掉；其他工作階段、其他實例、重啟後都會繼續接受舊權限的 token | 新欄位 `Accounts.sessionVersion`（併進 M11 的 migration），token 帶 `sv`。改權限（`updatePermission`、啟動時補權限）在**同一個交易**把持有該權限的 admin 的版本 +1。**每個請求**讀一次帳號（主鍵查詢）：已刪除或已停用 → 拒絕並清 cookie；版本不同 → 從資料庫重新簽發。拿掉 `AccountUpdatedEvent` 與記憶體清單；刪除帳號靠每次請求的檢查 |
+| 2 | 通知 WebSocket 也接受查詢和寫入，且只在握手時檢查身分 | graphql-ws 預設執行任何 operation，context 沿用握手時的 payload | WebSocket **只接受 subscription**（`onSubscribe` 拒絕 query／mutation，`execute` 也換成一律回錯誤）。每個 subscription 開始時再檢查一次帳號（不通過：回錯誤並以 4403 關閉連線）；resolver 在**每則推送前**檢查帳號仍有效且仍屬於同一家公司，否則結束訂閱、不送出那一則 |
+| 3 | token 到期後前台不會恢復即時通知 | 伺服器用 4401 關閉，graphql-ws 用戶端（APP 鎖定的 5.11.3）把 4401 當成致命錯誤，不重試 | 改用 4403（用戶端會重試，用 HTTP 已更新的 cookie 重新連線並重新訂閱）。APP：訂閱仍然結束時（被拒、重試用完），登入狀態下 1 分鐘後重新訂閱 |
+
+測試：
+
+- `apps/main/src/configs/subscriptions.spec.ts`（新，5 個）：真的 WebSocket 伺服器與 graphql-ws 用戶端。query、mutation 被拒且沒有執行；帳號停用後新的 subscription 被拒、連線以 4403 關閉；token 到期以 4403 關閉，用戶端換新 cookie 自動重連並繼續收到事件（把關閉碼改回 4401 時這個測試失敗）；其他 Origin、沒有客戶身分被拒。
+- `notification-pub-sub.spec.ts`（新，2 個）：每則推送前的檢查。
+- 通知整合測試加 1 個（Postgres）：兩個 API 實例（各自的 `TokenManager`）、同一個 admin 的兩個工作階段；改權限後四種組合都拿到新權限，新 token 之後不再重新簽發；撤權同樣生效；刪除的 admin、停用的客戶在兩個實例都被拒。權限管理測試改成檢查 `sessionVersion`（被拒絕的修改不會 +1）。
+- 本機 main 用 APP 鎖定的 graphql-ws 5.11.3 實測 14 項：兩個工作階段授權、撤權都生效；WebSocket 上的 query、mutation 被拒；停用後推送不送出、訂閱結束、舊連線不能再訂閱；token 到期 4403 關閉後自動重連並收到下一則推送。先前的 11 項實測也重跑通過。
+- 完整測試、三個 repo 的 lint 與 build：見 PR。
+
+注意：每個帶 token 的請求多一次主鍵查詢（`Accounts` left join `Customers`）。
