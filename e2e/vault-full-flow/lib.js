@@ -31,15 +31,29 @@ const sql = async (text, params) => {
   return (await db.query(text, params)).rows;
 };
 
-/** GraphQL as a session (cookie jar per name) */
+/** GraphQL as a session: a cookie jar per name, merged by cookie name like a browser */
 const jars = {};
+const cookieHeader = (who) =>
+  Object.entries(jars[who] ?? {}).map(([k, v]) => `${k}=${v}`).join('; ');
+const keepCookies = (who, res) => {
+  const jar = (jars[who] = jars[who] ?? {});
+  for (const c of res.headers['set-cookie'] ?? []) {
+    const [pair, ...attrs] = c.split(';');
+    const eq = pair.indexOf('=');
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    // an expired or emptied cookie is removed
+    const expired = attrs.some((a) => /^\s*max-age\s*=\s*(0|-)/i.test(a) || (/^\s*expires\s*=/i.test(a) && Date.parse(a.split('=').slice(1).join('=')) < Date.now()));
+    if (expired || value === '') delete jar[name];
+    else jar[name] = value;
+  }
+};
 const gql = async (who, query, variables) => {
   const res = await axios.post(`${API}/graphql`, { query, variables }, {
-    headers: { cookie: jars[who] ?? '' },
+    headers: { cookie: cookieHeader(who) },
     validateStatus: () => true,
   });
-  const set = res.headers['set-cookie'];
-  if (set) jars[who] = set.map((c) => c.split(';')[0]).join('; ');
+  keepCookies(who, res);
   if (res.data.errors) {
     const e = new Error(`[${who}] ${res.data.errors.map((x) => x.message).join('; ')}`);
     e.errors = res.data.errors;
@@ -52,9 +66,10 @@ const upload = async (who, name, buffer) => {
   const form = new FormData();
   form.append('file', buffer, { filename: name, contentType: 'application/pdf' });
   const res = await axios.post(`${API}/disk/upload`, form, {
-    headers: { ...form.getHeaders(), cookie: jars[who] ?? '' },
+    headers: { ...form.getHeaders(), cookie: cookieHeader(who) },
     validateStatus: () => true,
   });
+  keepCookies(who, res);
   if (res.status >= 300) throw new Error(`upload ${res.status} ${JSON.stringify(res.data)}`);
   return res.data.id;
 };
@@ -91,6 +106,7 @@ const step = async (label, fn) => {
   } catch (e) {
     results.push({ label, ok: false });
     console.log(`FAIL ${label}: ${e.message}`);
+    if (e && typeof e === 'object') e.stepFailure = true;
     throw e;
   }
 };

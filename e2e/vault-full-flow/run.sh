@@ -39,14 +39,15 @@ PIDS=()
 stop_all() {
   for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null || true; done
 }
-if [ "$KEEP_RUNNING" = 0 ]; then trap stop_all EXIT; fi
+# always clean up on failure; --keep-running only turns it off once the flow has run (end of script)
+trap stop_all EXIT
 
 for port in "$MAIN_PORT" "$MOCK_PORT"; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then die "port $port is in use"; fi
 done
 
 # --------------------------------------------------------------------------- build
-if [ "$NO_BUILD" = 0 ] || [ ! -f "$E2E_WORK_DIR/build/main.js" ]; then
+if [ "$NO_BUILD" = 0 ] || [ ! -f "$E2E_WORK_DIR/build/main.js" ] || [ ! -f "$E2E_WORK_DIR/build/listener.js" ]; then
   echo "== building digiquick-api (main, listener) at $(git -C "$DQ_API_DIR" rev-parse --abbrev-ref HEAD) $(git -C "$DQ_API_DIR" rev-parse --short HEAD)"
   had_dist=0; [ -e "$DQ_API_DIR/dist" ] && had_dist=1
   (
@@ -63,9 +64,11 @@ fi
 
 # --------------------------------------------------------------------------- environment
 # .env.main.local first, then the overrides below (the file has no say over them)
+# parsed with dotenv like the app does (any variable name; values are not run as shell code)
+env_exports="$(NODE_PATH="$DQ_API_DIR/node_modules" "$NODE16_BIN/node" "$HERE/read-env.js" "$DQ_API_DIR/.env.main.local")" \
+  || die "could not read $DQ_API_DIR/.env.main.local"
+eval "$env_exports"
 set -a
-# shellcheck disable=SC1090
-. <(grep -E '^[A-Z_]+=' "$DQ_API_DIR/.env.main.local")
 NODE_ENV=development
 DATABASE_NAME="$E2E_DB"
 LOCAL_DISK_DIR_PATH="$E2E_WORK_DIR/disk"
@@ -148,6 +151,7 @@ status=${PIPESTATUS[0]}
 set -e
 echo "logs: $E2E_WORK_DIR/logs"
 if [ "$KEEP_RUNNING" = 1 ]; then
+  trap - EXIT
   echo "servers left running (pids ${PIDS[*]}); stop them with: kill ${PIDS[*]}"
 fi
 exit "$status"

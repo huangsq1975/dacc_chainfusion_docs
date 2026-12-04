@@ -1,4 +1,4 @@
-// Full flow, cold-wallet bond (guide v0.7 on the mockserver): sign-up → KYC → vault onboarding →
+// Full flow, cold-wallet bond (guide v0.11 on the mockserver; also runs on v0.7): sign-up → KYC → vault onboarding →
 // bond review → CMTAT setup → offering → allocation (allowlist) → payment → mint → transfer →
 // maturity → redemption burn → reconciliation. Every step goes through GraphQL as the person
 // who does it in the product; the DB is read to wait for asynchronous steps.
@@ -27,7 +27,7 @@ async function signUp(who, kind, companyId, name, email) {
   if (r.signUp.__typename !== 'Company') throw new Error(r.signUp.__typename);
   // verification link from the captured mail
   const mail = await until(`verification mail to ${email}`, async () =>
-    L.mails().reverse().find((m) => m.to === email && /token=/.test(m.html ?? '')));
+    L.mails().reverse().find((m) => [].concat(m.to ?? []).some((t) => String(t).includes(email)) && /token=/.test(m.html ?? '')));
   const token = decodeURIComponent(/token=([^"&<\s]+)/.exec(mail.html)[1]);
   const v = await gql('anon', `mutation($t:String!){ verifyEmail(token:$t){ __typename } }`, { t: token });
   if (v.verifyEmail.__typename !== 'Success') throw new Error(v.verifyEmail.__typename);
@@ -270,6 +270,8 @@ async function main() {
   // ------------------------------------------------------------------ 11. redemption
   await step('11 admin 確認每位持有人的本金付款 → BATCH_BURN → 債券 REDEEMED', async () => {
     const holders = await sql(`SELECT "walletId", SUM(units)::text u FROM "RegisterEntries" WHERE "assetId"=$1 GROUP BY 1 HAVING SUM(units)<>0`, [state.bond]);
+    const noWallet = holders.filter((h) => !h.walletId);
+    if (noWallet.length) throw new Error(`register has ${noWallet.length} holding(s) without a walletId: ${noWallet.map((h) => h.u).join(', ')}`);
     for (const h of holders) {
       const [done] = await sql(`SELECT id FROM "Redemptions" WHERE "assetId"=$1 AND "walletId"=$2`, [state.bond, h.walletId]);
       if (done) continue;
@@ -284,8 +286,8 @@ async function main() {
     await intentDone('burn intent', async () => (await sql(`SELECT "intentId" FROM "BurnBatches" WHERE "assetId"=$1 ORDER BY id DESC`, [state.bond]))[0]?.intentId);
     await until('bond REDEEMED', async () => (await bondStatus()) === 'REDEEMED', 90_000);
     const ms = await L.mockState();
-    const t = tokenOf(ms, state.cmtatTokenId);
-    const supply = Object.values(t.holders).reduce((a, h) => a + BigInt(h.balance), 0n);
+    if (!tokenOf(ms, state.cmtatTokenId)) throw new Error(`token ${state.cmtatTokenId} is not in the mock state`);
+    const supply = holdersOf(ms, state.cmtatTokenId).reduce((a, h) => a + BigInt(h.balance ?? 0), 0n);
     if (supply !== 0n) throw new Error(`mock total supply ${supply}`);
     return `register: '${await registerSummary()}' (empty = all zero); mock supply ${supply}`;
   });
@@ -310,7 +312,11 @@ async function main() {
 }
 
 main()
-  .catch(() => (process.exitCode = 1))
+  .catch((e) => {
+    // step() already printed its own failures; anything else (setup, summary queries) is shown here
+    if (!e?.stepFailure) console.error(`\nFAIL outside the steps: ${e?.stack ?? e}`);
+    process.exitCode = 1;
+  })
   .finally(async () => {
     const ok = L.results.filter((r) => r.ok).length;
     console.log(`\n${ok}/${L.results.length} steps passed`);

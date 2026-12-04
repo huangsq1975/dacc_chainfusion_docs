@@ -6,14 +6,14 @@
 cd dacc_chainfusion_docs/e2e/vault-full-flow
 ./run.sh                 # 建置 main、listener，重建測試資料庫，跑完整流程，結束後停掉所有行程
 ./run.sh --no-build      # 沿用上一次的建置（只改了 mockserver 或本目錄的腳本時）
-./run.sh --keep-running  # 跑完不停，方便接著用 admin、app 或 GraphQL 查看資料
+./run.sh --keep-running  # 跑完不停，方便接著用 admin、app 或 GraphQL 查看資料（啟動途中失敗時仍會停掉）
 ```
 
 全部通過時印出 `12/12 steps passed`，結束碼為 0；任何一步失敗就停在那一步，結束碼為 1。建置約 3 分鐘，流程本身約 35 秒。
 
 ## 跑了什麼
 
-每一步都以實際操作的人呼叫 GraphQL（發行方、兩位投資人、兩位 admin）。腳本只讀資料庫來等非同步步驟完成，唯一改資料的地方是第 10 步的到期日。
+每一步都以實際操作的人呼叫 GraphQL（發行方、兩位投資人、兩位 admin）。腳本主要讀資料庫來等非同步步驟完成。直接改資料的只有兩處：第 1 步設定兩位 admin 的密碼並清掉「要改密碼」的旗標（`Accounts.password`、`shouldChangePassword`），第 10 步把到期日改成今天。
 
 | # | 步驟 | 送到 mockserver 的請求 |
 |---|---|---|
@@ -38,7 +38,7 @@ cd dacc_chainfusion_docs/e2e/vault-full-flow
 |---|---|
 | 目錄 | 預設與本 repo 同層的 `digiquick-api`、`mockserver`（CLAUDE.md 的 workspace 結構），可用 `DQ_API_DIR`、`MOCKSERVER_DIR` 指定 |
 | Node | 16（digiquick-api）與 18 以上（mockserver）。預設從 `~/.nvm/versions/node/` 找，可用 `NODE16_BIN`、`NODE18_BIN` 指定 bin 目錄 |
-| digiquick-api | 已 `yarn install`，並有 `.env.main.local`（API README 的本機設定）。腳本從中取資料庫連線，其他外部服務一律覆寫掉 |
+| digiquick-api | 已 `yarn install`，並有 `.env.main.local`（API README 的本機設定）。腳本用 dotenv 解析（`read-env.js`，跟 app 相同，值不會被當成 shell 執行），取資料庫連線等設定，外部服務一律覆寫掉 |
 | Postgres | `.env.main.local` 的帳號要能建立、刪除資料庫 |
 | mockserver | `keys/dq-public.pem`、`keys/dq-private.pem`（repo 內附的測試金鑰） |
 | 連接埠 | main `4300`、mockserver `4310`，可用 `MAIN_PORT`、`MOCK_PORT` 指定；被占用時直接停止 |
@@ -87,7 +87,8 @@ listener 仍會照 `.env.main.local` 讀鏈上資料（舊 TokenFactory 流程�
 |---|---|
 | `run.sh` | 檢查環境、建置、重建資料庫、啟動三個行程、執行流程、收尾 |
 | `flow.js` | 12 個步驟 |
-| `lib.js` | GraphQL session（每個角色一組 cookie）、上傳、資料庫查詢、等待與結果輸出 |
+| `lib.js` | GraphQL session（每個角色一組 cookie，依名稱合併）、上傳、資料庫查詢、等待與結果輸出 |
 | `no-mail.js` | mailgun-js 的替身 |
+| `read-env.js` | 用 dotenv 把 `.env.main.local` 轉成 shell 的 `export` |
 
 新增步驟時，以 `step('說明', async () => { … })` 包起來，回傳的字串會印在 PASS 後面。非同步的結果用 `until('說明', async () => 條件)` 等待，逾時就算失敗。
