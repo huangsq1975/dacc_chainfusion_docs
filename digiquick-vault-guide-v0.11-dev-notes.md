@@ -5,10 +5,10 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo 與分支：
   - `mockserver`：`feature/guide-v0.11`，從 `origin/main`（`a10f22a`）開；commit `1c6e037 依串接指南 v0.11 更新 mock`
-  - `digiquick-api`：`v2/feature/vault-guide-v0.11`，從 `origin/v2/develop`（`62c2266`，已含 M11）開；commit `d43a8d9 冷錢包串接改依指南 v0.11：ALLOWLIST 給 custodian、簽最終的 request target`
+  - `digiquick-api`：`v2/feature/vault-guide-v0.11`，從 `origin/v2/develop`（`62c2266`，已含 M11）開；commit `d43a8d9 冷錢包串接改依指南 v0.11：ALLOWLIST 給 custodian、簽最終的 request target`，審核修正 `ddeab4e`（第 6 節）
   - `dacc_chainfusion_docs`：e2e 腳本的 README 改以 v0.11 為準（PR #5 的 `aac8892`）
 - PR：[mockserver#1](https://github.com/huangsq1975/mockserver/pull/1)（base `main`）、[digiquick-api#65](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/65)（base `v2/develop`）、[dacc_chainfusion_docs#5](https://github.com/huangsq1975/dacc_chainfusion_docs/pull/5)，說明互相連結
-- 狀態：已開 PR，等待審核。lint、build、完整測試通過；e2e 完整流程（開戶到贖回）在 mockserver、digiquick-api 的 v0.11 分支上 12/12 通過
+- 狀態：已開 PR。digiquick-api#65 第一次審核的 6 項已處理（5 項修正、1 項不改，第 6 節），等待再審。lint、build、完整測試通過；e2e 完整流程（開戶到贖回）在 mockserver、digiquick-api 的 v0.11 分支上 12/12 通過
 - **合併順序**：先 mockserver#1。digiquick-api#65 的 mockserver 整合測試需要 v0.11 的 mock（舊 mock 的 `ALLOWLIST` 在 maker，新設定會被拒）
 
 ## 0. v0.11 對 DigiQuick 的影響
@@ -33,16 +33,17 @@
 ### 角色分工（`core/cmtat/models/cmtat-setup.ts`）
 
 - `CmtatRoleLayout`：`V0_7`（maker：`MINTER`、`BURNER`、`ALLOWLIST`；custodian：`PAUSER`、`ENFORCER`、`ERC20ENFORCER`）、`V0_11`（maker：`MINTER`、`BURNER`；custodian：`ALLOWLIST`、`PAUSER`、`ENFORCER`、`ERC20ENFORCER`）。
-- `ROLE_GRANTS_BY_LAYOUT`、`roleGrants(layout)`（不認得的值丟錯，不猜）；`CURRENT_ROLE_LAYOUT = V0_11`。原本的 `ROLE_GRANTS` 拿掉。
+- `CmtatRoleLayout` 與 `CURRENT_ROLE_LAYOUT = V0_11` 定義在 entity（`database/entities/cmtat-token.ts`），由 `cmtat-setup.ts` 重新匯出；entity 不能引用 `@@` alias（`yarn migration:run` 不載入 tsconfig-paths）。
+- `ROLE_GRANTS_BY_LAYOUT`、`roleGrants(layout)`（不認得的值丟錯，不猜）。原本的 `ROLE_GRANTS` 拿掉。
 - `expectedRoles(layout, wallets)`：多一個參數。`CmtatSetupService` 的四個呼叫（授權、驗證、重新開始讀鏈上、重新開始補授權）都用該設定的 `roleLayout`；`start` 建立時寫 `CURRENT_ROLE_LAYOUT`。
 - 白名單（M7 `BATCH_SET_ALLOWLIST`、M8 取消、M10 轉讓的 `SET_ALLOWLIST`）的請求格式不變，簽署的錢包由 Aegis 依角色決定，DigiQuick 不用改。
 
 ### 資料（migration `1789000013000-AddCmtatRoleLayout`）
 
-- `CmtatTokens.roleLayout varchar NOT NULL DEFAULT 'V0_11'`，CHECK `CHK_CmtatTokens_roleLayout`（`V0_7`、`V0_11`）。
+- `CmtatTokens.roleLayout varchar NOT NULL DEFAULT 'V0_11'`（entity 的預設值用 `CURRENT_ROLE_LAYOUT`；migration 寫死當時的值），CHECK `CHK_CmtatTokens_roleLayout`（`V0_7`、`V0_11`）。
 - 回填：已有 `cmtatTokenId` 的（已部署）是 `V0_7`；其他是還沒部署的，維持 `V0_11`，部署時就用新分工。
 - **假設**：已部署的代幣都是照 v0.7 授權的。如果 Dev 上有已部署、但後來在 Aegis 端改成新分工的代幣，要手動把該列改成 `V0_11`，否則鏈上檢查會失敗（`ROLES_NOT_GRANTED`）。
-- `down()`：刪除欄位。
+- `down()`：刪除欄位。**已有以 `V0_11` 部署的代幣時拒絕撤銷**：重跑 `up()` 會把它們標成 `V0_7`，之後的角色檢查與授權就照錯的分工。真的要撤銷，先確認那些代幣的分工，手動處理後再撤。
 - `roleLayout` 沒有放進 GraphQL，前端不用 codegen。
 
 ### 簽章（`core/vault/services/vault-signer.ts` 的 `requestTarget`）
@@ -50,13 +51,13 @@
 - 原本 `VaultApiClient.send` 簽傳進來的字串，再交給 axios 送出。呼叫端都用 `URLSearchParams`／`encodeURIComponent` 組，所以目前不會出錯，但沒有保護：
   - query 有字面的 `;` 時，代理改成 `&` 再驗簽 → 401。
   - axios 0.26 用舊的 `url.parse`，會再跳脫 `|`、`^`、`` ` ``、`{`、`}`、`'` 等字元 → 送出的與簽的不同 → 401。
-- 現在 `send` 先用 `requestTarget(path)` 整理成 Aegis 實際收到的字串，**簽這個字串、也送這個字串**：
-  - `new URL(path, …)` 取 `pathname + search`（編碼中文與空格、解析 `.`／`..`）
-  - 合併 path 的 `//`
+- 現在 `send` 先用 `requestTarget(path)` 算出 Aegis 實際收到的字串，**簽這個字串、也送這個字串**：
+  - `new URL(path, …)` 取 `pathname + search`（編碼中文與空格）
   - query 的字面 `;` → `%3B`
   - 跳脫 `url.parse` 會跳脫的字元
-  - 不是 `/v1/` 開頭、或含 `#` → 丟錯（程式錯誤，不送出）
-- 已編碼的字串整理後不變，所以既有的 referenceId 查詢、分頁 cursor 都不受影響。
+- 代理會改寫的路徑**不整理，直接拒絕**（`VaultInvalidPathError`）：不是 `/v1/` 開頭、含 `#`、有空片段（`//`、結尾的 `/`）、有 `.` 或 `..` 片段（含 `%2e` 的寫法）。這些只會來自空的或沒編碼的 id，整理後會送到別的端點（例如空的 issuer id 讓 `/v1/clients//cmtat/…` 變成 `/v1/clients/cmtat/…`）。檢查在整理之前、對每個片段做，所以 `/v1/../healthz` 也擋得到。片段內的點（`dq.a..b`）和 query 裡的 `..` 不受影響。
+- 送單（`submitOne`）遇到 `VaultInvalidPathError` 不送出，直接 `SUBMISSION_REJECTED`、`lastError.code = INVALID_REQUEST_PATH`（`httpStatus` null、不佔用 referenceId）進例外佇列；不會當成連線錯誤一直重試。查詢（驗證角色、持有人等）遇到時照一般錯誤往上丟。
+- 已編碼的字串算出來不變，所以既有的 referenceId 查詢、分頁 cursor 都不受影響。
 
 ### 錯誤（`core/vault/services/vault-api-client.ts`）
 
@@ -95,14 +96,14 @@
 | --- | --- |
 | mockserver `npm test`（Node 18） | 12 通過，新增 5 個：v0.11 角色與舊分工代幣、gas、§3.6、§3.7、§3.8／§3.9／§12 |
 | api `yarn lint`、`yarn build main`、`yarn build listener` | 通過 |
-| api 單元測試 | 286 通過；新增 `requestTarget` 6 個、入口 413／429 2 個、兩種分工 2 個 |
-| CMTAT 整合測試（Node 18，mockserver `feature/guide-v0.11`） | 31 通過。新增：新設定 `ALLOWLIST` 給 custodian、mock 上也是；`V0_7` 的設定授權與檢查都照舊分工；admin 錢包 gas 不足 → 例外佇列、同 referenceId 被擋、補足後 `-r1` 部署成功；migration 回填與 CHECK |
-| vault 整合測試 | 23 通過。新增：中文與空格、`;`、`.`／`..`、`//`、axios 會跳脫的字元，簽章都通過（200）；照舊做法送字面 `;` → 401；入口 429 等過 `Retry-After` 後成功；入口 413 記成 `HTTP_413`、不佔用 referenceId |
+| api 單元測試 | 286 通過；新增 `requestTarget` 6 個（含拒絕 `//`、`.`、`..`、`%2e`、`/v1/../healthz`）、入口 413／429 2 個、兩種分工 2 個 |
+| CMTAT 整合測試（Node 18，mockserver `feature/guide-v0.11`） | 31 通過。新增：新設定 `ALLOWLIST` 給 custodian、mock 上也是；`V0_7` 的設定授權與檢查都照舊分工；admin 錢包 gas 不足 → 例外佇列、同 referenceId 被擋、補足後 `-r1` 部署成功；migration 回填、CHECK，以及有 `V0_11` 已部署代幣時 `down()` 拒絕 |
+| vault 整合測試 | 22 通過。新增：中文與空格、`;`、axios 會跳脫的字元，簽章都通過（200）；空的 issuer id（`//`）不送出、直接 `SUBMISSION_REJECTED`（`INVALID_REQUEST_PATH`）進例外佇列，mock 沒收到；照舊做法送字面 `;` → 401；入口 429 等過 `Retry-After` 後成功；入口 413 記成 `HTTP_413`、不佔用 referenceId |
 | 開戶整合測試 | 15 通過 |
 | 其他整合測試（Node 16） | notification 11、lifecycle 11、offering 12、allocation 10、settlement 23、bond 14、company 43 全部通過 |
 | e2e 完整流程（`e2e/vault-full-flow/run.sh`） | 12/12 通過，第 5 步 `ALLOWLIST→CUSTODIAN`，20 筆請求全部 `COMPLETED`，對帳 `MATCHED` |
 
-- settlement 有一個 M9 migration 測試會逐一撤銷最新的 migration，多了 `AddCmtatRoleLayout` 後改成撤銷四次（同 M11 時的做法）。這也順便驗證了新 migration 的 `down()`。
+- settlement 有一個 M9 migration 測試會逐一撤銷最新的 migration，多了 `AddCmtatRoleLayout` 後改成撤銷四次（同 M11 時的做法）。offering 也有一個撤銷到 M6 再重跑的測試。兩者的 fixture 有以預設 `V0_11` 部署的代幣，會被 `down()` 的保護擋下，所以測試先把它們標成 `V0_7`。
 
 ## 4. 部署
 
@@ -119,3 +120,18 @@
 - **正式環境的錢包**：v0.11 說正式環境的營運錢包另外交付；v0.10 時 custodian 曾經改由 Aegis 持有、不帶 `walletId`。到時候多一個 `CmtatRoleLayout` 值，並把 custodian 的來源改掉即可，現有設定不受影響。
 - **CLAUDE.md 的版本說明**：workspace 的 CLAUDE.md 還寫著 mockserver 是 v0.7、docs 只有 guide v0.6，mockserver#1 合併後要更新。
 - **Step 5 驗收**（預計 2027/1/20–28）：在 Dev 從開戶跑到贖回，總供給與持有人餘額歸零，並核對一筆 `FAILED`。e2e 腳本可以先在本機演練。
+
+## 6. 審核修正（digiquick-api#65，`ddeab4e`）
+
+第一次審核（code-review）找到 6 項，都不是合併阻擋：
+
+| # | 問題 | 處理 |
+| --- | --- | --- |
+| 1 | V0_11 的代幣仍用原本的 `BATCH_SET_ALLOWLIST`／`SET_ALLOWLIST` 送出，沒看 `roleLayout` | **不改**：指南 v0.11 §7.3 ⑪ 的端點（`POST …/calls`）與 body 不變，簽署的錢包由 Aegis 依角色決定；DigiQuick 原本就等 `COMPLETED` 才發行 |
+| 2 | `requestTarget` 丟一般 Error，`submitOne` 當成連線錯誤一直重試，進不了例外佇列 | `VaultInvalidPathError`；送單時直接 `SUBMISSION_REJECTED`（`INVALID_REQUEST_PATH`） |
+| 3 | `/v1/` 前綴在解析 `..` 之前檢查，`/v1/../healthz` 能通過 | 改成對每個片段檢查，有 `.`／`..`（含 `%2e`）就拒絕 |
+| 4 | 合併 `//` 會吃掉空片段，空 id 送到別的端點 | 不合併，有空片段就拒絕 |
+| 5 | 撤銷再重跑 migration 會把 v0.11 部署的代幣標成 `V0_7` | `down()` 在有這種代幣時拒絕 |
+| 6 | entity 的預設值寫死 `'V0_11'` | 用 `CURRENT_ROLE_LAYOUT`；常數移到 entity |
+
+修正後 lint、兩個 build、所有測試再跑一次，結果見第 3 節。
