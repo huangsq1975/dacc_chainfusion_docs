@@ -5,11 +5,11 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo 與分支：
   - `mockserver`：`feature/guide-v0.11`，從 `origin/main`（`a10f22a`）開；commit `1c6e037 依串接指南 v0.11 更新 mock`，審核修正 `885f261`（第 7 節）、`5d9ef6c`（第 8 節）
-  - `digiquick-api`：`v2/feature/vault-guide-v0.11`，從 `origin/v2/develop`（`62c2266`，已含 M11）開；commit `d43a8d9 冷錢包串接改依指南 v0.11：ALLOWLIST 給 custodian、簽最終的 request target`，審核修正 `ddeab4e`（第 6 節）、`c070e0b`（第 8 節）
+  - `digiquick-api`：`v2/feature/vault-guide-v0.11` 從 `62c2266`（已含 M11）開，合併提交為 `8cda0e9`。審核修正包括 `ddeab4e`（第 6 節）、`c070e0b`（第 8 節）、`598cd34`（已完成但尚未同步的部署回填）及 `4b3138a`（格式）。
   - `dacc_chainfusion_docs`：e2e 腳本的 README 改以 v0.11 為準（PR #5 的 `aac8892`）
 - PR：[mockserver#1](https://github.com/huangsq1975/mockserver/pull/1)（base `main`）、[digiquick-api#65](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/65)（base `v2/develop`）、[dacc_chainfusion_docs#5](https://github.com/huangsq1975/dacc_chainfusion_docs/pull/5)，說明互相連結
-- 狀態：已開 PR。第一次審核的問題都已處理：digiquick-api#65 6 項（5 項修正、1 項不改，第 6 節）、mockserver#1 7 項（全部修正，第 7 節）；本文件（#6）6 項（5 項修正、1 項不成立，第 8 節），等待再審。lint、build、完整測試通過；e2e 完整流程（開戶到贖回）在 mockserver、digiquick-api 的 v0.11 分支上 12/12 通過
-- **合併順序**：先 mockserver#1。digiquick-api#65 的 mockserver 整合測試需要 v0.11 的 mock（舊 mock 的 `ALLOWLIST` 在 maker，新設定會被拒）
+- 狀態：digiquick-api#65 已合併到 `v2/develop`。複審確認已完成部署但尚未同步的舊代幣仍沿用 v0.7 分工。API 443 項測試與兩項 CI 建置通過。
+- **測試版本**：digiquick-api#65 的整合測試要搭配實作 v0.11 的 mockserver。新版 API 會把 `ALLOWLIST` 授給 custodian，舊版 mock 會拒絕此分工。
 
 ## 0. v0.11 對 DigiQuick 的影響
 
@@ -41,9 +41,9 @@
 ### 資料（migration `1789000013000-AddCmtatRoleLayout`）
 
 - `CmtatTokens.roleLayout varchar NOT NULL DEFAULT 'V0_11'`（entity 的預設值用 `CURRENT_ROLE_LAYOUT`；migration 寫死當時的值），CHECK `CHK_CmtatTokens_roleLayout`（`V0_7`、`V0_11`）。
-- 回填：已有 `cmtatTokenId` 的（已部署）是 `V0_7`；其他是還沒部署的，維持 `V0_11`，部署時就用新分工。
+- 回填：已儲存 `cmtatTokenId`，或設定已有 `COMPLETED` 的 `CMTAT_DEPLOY` 請求時標為 `V0_7`。migration 會按目前的 intent 或歷史 intent 的 `cmtatSetupId` 辨識部署。沒有上述完成紀錄的設定使用 `V0_11`。
 - **假設**：已部署的代幣都是照 v0.7 授權的。如果 Dev 上有已部署、但後來在 Aegis 端改成新分工的代幣，要手動把該列改成 `V0_11`，否則鏈上檢查會失敗（`ROLES_NOT_GRANTED`）。
-- `down()`：刪除欄位。**已有以 `V0_11` 部署的代幣時拒絕撤銷**：重跑 `up()` 會把它們標成 `V0_7`，之後的角色檢查與授權就照錯的分工。真的要撤銷，先確認那些代幣的分工，手動處理後再撤。
+- `down()`：刪除欄位。**`V0_11` 設定已有代幣 ID 或完成部署的請求時拒絕撤銷**，連代幣 ID 尚未同步的設定也保護。否則重跑 `up()` 會誤標成 `V0_7`，使後續授權和鏈上檢查採用錯誤分工。
 - `roleLayout` 沒有放進 GraphQL，前端不用 codegen。
 
 ### 簽章（`core/vault/services/vault-signer.ts` 的 `requestTarget`）
@@ -103,7 +103,7 @@
 | vault 整合測試 | 22 通過。新增：中文與空格、`;`、axios 會跳脫的字元，簽章都通過（200）；空的 issuer id（`//`）不送出、直接 `SUBMISSION_REJECTED`（`INVALID_REQUEST_PATH`）進例外佇列，mock 沒收到；照舊做法送字面 `;` → 401；入口 429 等過 `Retry-After` 後成功；入口 413 記成 `HTTP_413`、不佔用 referenceId |
 | 開戶整合測試 | 15 通過 |
 | 其他整合測試（Node 16） | notification 11、lifecycle 11、offering 12、allocation 10、settlement 23、bond 14、company 43 全部通過 |
-| e2e 完整流程（`e2e/vault-full-flow/run.sh`） | 12/12 通過，第 5 步 `ALLOWLIST→CUSTODIAN`，20 筆請求全部 `COMPLETED`，對帳 `MATCHED` |
+| e2e 完整流程（`e2e/vault-full-flow/run.sh`） | 以 API `8cda0e9` 的程式碼及 v0.11 mock 複測，12/12 通過。第 5 步確認 `ALLOWLIST→CUSTODIAN`，20 筆請求全部 `COMPLETED`，無未結例外。贖回後名冊與 mock 總量皆為 0，最後一次對帳為 `MATCHED`。 |
 
 - settlement 有一個 M9 migration 測試會逐一撤銷最新的 migration，多了 `AddCmtatRoleLayout` 後改成撤銷四次（同 M11 時的做法）。offering 也有一個撤銷到 M6 再重跑的測試。兩者的 fixture 有以預設 `V0_11` 部署的代幣，會被 `down()` 的保護擋下，所以測試先把它們標成 `V0_7`。
 
@@ -111,7 +111,7 @@
 
 - **沒有新的環境變數。**
 - migration `AddCmtatRoleLayout` 啟動時自動執行，只加一個欄位並回填，資料量小。
-- 部署後新確認的債券用 v0.11 分工；**已經在 `GRANTING_ROLES` 的設定**會被標成 `V0_7`（已有 `cmtatTokenId`），照舊授權給 maker。如果那時 Aegis 已經改成 v0.11 的規則，`ALLOWLIST` 授給 maker 會被拒（`CMTAT_VALIDATION_FAILED`），要手動把該列改成 `V0_11`，再從例外佇列換新 referenceId 重送或重新開始。部署前先確認沒有進行中的合約設定最單純。
+- 部署後新確認的債券使用 v0.11 分工。升級前先確認在 Aegis 已受理、DigiQuick 尚未收到完成結果的部署，因為 migration 只能依本機已記錄的結果回填。若確認某個進行中的代幣應使用 v0.11，先處理舊授權請求，再依實際鏈上分工校正 `roleLayout` 並重新開始合約設定。例外佇列換新 `referenceId` 重送會沿用原始授權錢包。
 - Dev 聯測前要做的（不用改程式）：`AEGIS_VAULT_NETWORK=CONFLUX_TESTNET`、base URL 設成 Dev 的 Open API；後端對外 IP 交給 Aegis 加白名單；首次送單前把 admin、maker、custodian（與要提領的投資人託管地址）交給 Aegis 補測試 CFX。
 
 ## 5. 待辦與注意
@@ -145,7 +145,7 @@
 
 | # | 問題 | 處理 |
 | --- | --- | --- |
-| 1 | **不驗簽就能呼叫 `/v1`**：是否為控制端點改用原始 path 判斷，但 URL 解析會處理 `..`，`/mock/../v1/clients/{id}/cmtat/tokens/{t}/calls` 跳過入口、body 檢查、驗簽與 scope 直接建單（202）。改版前用解析後的 path 判斷，會回 401 | 原始與解析後的 path 都在 `/mock/` 底下才是控制端點；`/mock/../v1/…`（含 `%2e%2e`）回 401 |
+| 1 | API 路由與控制端點對路徑採用不同判斷，改寫後進入 API 的請求可能略過驗簽與 scope 檢查 | 只有原始和改寫後的路徑都屬於 `/mock/` 才採用控制端點規則。已驗證改寫到 API 的請求會經過驗簽。 |
 | 2 | 入口在改寫前檢查前綴，路由用改寫後的 path：`/v1/../mock/state` 打到控制端點、`/v1/../healthz` 回 200 | 改用改寫、解析後的 path 檢查前綴；路由也不讓 `/v1` 的請求配到 `/mock/` 路由 |
 | 3 | `examples/vault-client.js` 的 `new URL(path, baseUrl)` 吃掉 base URL 的 path 前綴 | 先接字串再解析；簽章扣掉前綴，從 `/v1` 開始（同改版前） |
 | 4 | 不存在的路由收到不合格的 body 回 400，不是 404 | 先確認路由，再檢查 body |
