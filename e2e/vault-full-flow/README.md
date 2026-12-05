@@ -1,6 +1,6 @@
 # 冷錢包債券完整流程端到端測試
 
-在本機啟動 mockserver、digiquick-api 的 main 與 listener，用 GraphQL 從開戶一路跑到贖回。依據的是串接指南 v0.11（mockserver `feature/guide-v0.11` 實作的版本）；在 v0.7 版的 mockserver 與 digiquick-api 上也能跑。
+在本機啟動 mockserver、digiquick-api 的 main 與 listener，用 GraphQL 從開戶一路跑到贖回。使用實作串接指南 v0.11 的 mockserver 和 digiquick-api；兩者都使用 v0.7 時也能跑。
 
 ```bash
 cd dacc_chainfusion_docs/e2e/vault-full-flow
@@ -39,11 +39,11 @@ cd dacc_chainfusion_docs/e2e/vault-full-flow
 | 目錄 | 預設與本 repo 同層的 `digiquick-api`、`mockserver`（CLAUDE.md 的 workspace 結構），可用 `DQ_API_DIR`、`MOCKSERVER_DIR` 指定 |
 | Node | 16（digiquick-api）與 18 以上（mockserver）。預設從 `~/.nvm/versions/node/` 找，可用 `NODE16_BIN`、`NODE18_BIN` 指定 bin 目錄 |
 | digiquick-api | 已 `yarn install`，並有 `.env.main.local`（API README 的本機設定）。腳本用 dotenv 解析（`read-env.js`，跟 app 相同，值不會被當成 shell 執行），取資料庫連線等設定，外部服務一律覆寫掉 |
-| Postgres | `.env.main.local` 的帳號要能建立、刪除資料庫 |
-| mockserver | `keys/dq-public.pem`、`keys/dq-private.pem`（repo 內附的測試金鑰） |
+| Postgres | `.env.main.local` 的 `DATABASE_HOST` 必須為 `127.0.0.1`、`::1` 或 `localhost`，帳號要能建立、刪除資料庫 |
+| mockserver | 從 mockserver 目錄執行 `npm run keys` 產生 `keys/dq-public.pem` 和 `keys/dq-private.pem` |
 | 連接埠 | main `4300`、mockserver `4310`，可用 `MAIN_PORT`、`MOCK_PORT` 指定；被占用時直接停止 |
 
-**會刪除並重建資料庫 `digiquick_e2e_full`**（`E2E_DB` 可改，但名稱必須含 `e2e`，避免誤刪開發用的資料庫）。跑完會留下資料庫，方便查看，下次執行時再重建。
+**會刪除並重建本機測試資料庫 `digiquick_e2e_full`**。自訂 `E2E_DB` 時，名稱須以 `digiquick_e2e_` 開頭，只能使用小寫英文字母、數字和底線，最長 63 字元，並且要與 `.env.main.local` 的 `DATABASE_NAME` 不同。測試後保留資料庫供查閱，下次執行時重建。
 
 測什麼程式碼由各 repo 目前 checkout 的分支決定，建置時會印出 digiquick-api 的分支與 commit。
 
@@ -67,6 +67,7 @@ listener 仍會照 `.env.main.local` 讀鏈上資料（舊 TokenFactory 流程�
 | `logs/main.log`、`logs/listener.log`、`logs/mock.log` | 三個行程的 log（main 是 development 模式，含所有 SQL） |
 | `logs/mail.jsonl` | 攔截到的信件 |
 | `build/` | 建置好的 main、listener，`--no-build` 時沿用 |
+| `disk/run.*` | 每次執行各自使用的檔案上傳目錄 |
 | `state.json` | 這次建立的公司、債券等 ID |
 
 建置在 digiquick-api 的 `dist/` 進行，完成後複製到 `build/`。原本沒有 `dist/` 的話會再刪掉，不會在 repo 留下檔案。`api.graphql` 不會變動（development 模式只在記憶體產生 schema）。

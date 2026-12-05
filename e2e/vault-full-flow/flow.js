@@ -2,6 +2,7 @@
 // bond review → CMTAT setup → offering → allocation (allowlist) → payment → mint → transfer →
 // maturity → redemption burn → reconciliation. Every step goes through GraphQL as the person
 // who does it in the product; the DB is read to wait for asynchronous steps.
+const assert = require('node:assert/strict');
 const L = require('./lib');
 const { gql, sql, step, until, state, save } = L;
 
@@ -54,12 +55,23 @@ const isin = (body) => {
 };
 
 
-const registerSummary = async () => (await sql(
-  `SELECT "holderType", "investorId", "walletId", SUM(units)::text u FROM "RegisterEntries" WHERE "assetId"=$1 GROUP BY 1,2,3 HAVING SUM(units)<>0 ORDER BY 2`, [state.bond]))
-  .map((r) => `${r.investorId ?? r.holderType}=${r.u}`).join(' ');
 const tokenOf = (ms, id) => (ms.tokens ?? {})[id];
 const holdersOf = (ms, id) => { const t = tokenOf(ms, id); if (!t) return []; const h = t.holders; return Array.isArray(h) ? h : Object.entries(h ?? {}).map(([k, v]) => ({ key: k, ...v })); };
-const balances = (ms, id) => holdersOf(ms, id).filter((h) => String(h.balance) !== '0').map((h) => `${h.key ?? h.walletId}:${h.balance}`);
+const compareHoldings = async (mock, expectedEmpty = false) => {
+  const id = state.cmtatTokenId;
+  assert.ok(tokenOf(mock, id), `token ${id} is not in the mock state`);
+  const rows = await sql(
+    `SELECT "walletId", SUM(units)::text AS units FROM "RegisterEntries"
+     WHERE "assetId"=$1 GROUP BY 1 HAVING SUM(units)<>0`, [state.bond]);
+  assert.ok(rows.every((row) => row.walletId), 'register has a nonzero holding without a walletId');
+  const register = rows.map((row) => `w:${row.walletId}=${row.units}`).sort();
+  const mockBalances = holdersOf(mock, id)
+    .filter((holder) => BigInt(holder.balance ?? 0) !== 0n)
+    .map((holder) => `${holder.key ?? `w:${holder.walletId}`}=${holder.balance}`).sort();
+  assert.deepEqual(register, mockBalances, 'register and mock wallet balances differ');
+  assert.equal(register.length === 0, expectedEmpty, 'unexpected nonzero holding count');
+  return register.join(' ') || 'all zero';
+};
 const allowlisted = (ms, id) => holdersOf(ms, id).filter((h) => h.allowlisted).length;
 
 async function main() {
@@ -234,7 +246,7 @@ async function main() {
     await intentDone('mint intent', async () => (await sql(`SELECT "intentId" FROM "MintBatches" WHERE "allocationBookId"=$1`, [state.book]))[0]?.intentId);
     await until('bond ISSUED', async () => (await bondStatus()) === 'ISSUED');
     const ms = await L.mockState();
-    return `register: ${await registerSummary()}; mock: ${JSON.stringify(balances(ms, state.cmtatTokenId))}`;
+    return `register and mock: ${await compareHoldings(ms)}`;
   });
 
   // ------------------------------------------------------------------ 9. transfer
@@ -255,7 +267,7 @@ async function main() {
       return x.status === 'COMPLETED';
     });
     const ms = await L.mockState();
-    return `register: ${await registerSummary()}; mock: ${JSON.stringify(balances(ms, state.cmtatTokenId))}`;
+    return `register and mock: ${await compareHoldings(ms)}`;
   });
 
   // ------------------------------------------------------------------ 10. maturity
@@ -286,20 +298,19 @@ async function main() {
     await intentDone('burn intent', async () => (await sql(`SELECT "intentId" FROM "BurnBatches" WHERE "assetId"=$1 ORDER BY id DESC`, [state.bond]))[0]?.intentId);
     await until('bond REDEEMED', async () => (await bondStatus()) === 'REDEEMED', 90_000);
     const ms = await L.mockState();
-    if (!tokenOf(ms, state.cmtatTokenId)) throw new Error(`token ${state.cmtatTokenId} is not in the mock state`);
-    const supply = holdersOf(ms, state.cmtatTokenId).reduce((a, h) => a + BigInt(h.balance ?? 0), 0n);
-    if (supply !== 0n) throw new Error(`mock total supply ${supply}`);
-    return `register: '${await registerSummary()}' (empty = all zero); mock supply ${supply}`;
+    return `register and mock: ${await compareHoldings(ms, true)}; mock supply 0`;
   });
 
   // ------------------------------------------------------------------ 12. reconciliation
   await step('12 admin 對帳：DigiQuick 名冊 vs mockserver 帳本與鏈上', async () => {
-    await gql('adminA', `mutation($a:ID!){ reconcileBond(assetId:$a){ id } }`, { a: state.bond });
+    const { reconcileBond: { id } } = await gql('adminA', `mutation($a:ID!){ reconcileBond(assetId:$a){ id } }`, { a: state.bond });
     const r = await until('reconciliation finished', async () => {
-      const [x] = await sql(`SELECT * FROM "Reconciliations" WHERE "assetId"=$1 ORDER BY id DESC LIMIT 1`, [state.bond]);
+      const [x] = await sql(`SELECT * FROM "Reconciliations" WHERE id=$1`, [id]);
       return x && x.finishedAt && x;
     });
-    if (r.mismatchCount !== 0) throw new Error(`${r.status}: ${r.mismatchCount} mismatches ${r.error ?? ''}`);
+    if (r.status !== 'MATCHED' || r.mismatchCount !== 0 || r.registerTotal !== '0' || r.chainTotalSupply !== '0') {
+      throw new Error(`${r.status}: register ${r.registerTotal}, chain supply ${r.chainTotalSupply}, ${r.mismatchCount} mismatches ${r.error ?? ''}`);
+    }
     return `${r.status}, register ${r.registerTotal}, chain supply ${r.chainTotalSupply}, mismatches ${r.mismatchCount}`;
   });
 
@@ -309,6 +320,7 @@ async function main() {
   for (const r of reqs) console.log(`  ${r.operationType}${r.cmtatAction ? ' ' + r.cmtatAction : ''}: ${r.n} × ${r.status}`);
   const exceptions = await sql(`SELECT COUNT(*)::int n FROM "VaultRequests" WHERE "exceptionStatus"='OPEN'`);
   console.log(`  open exceptions: ${exceptions[0].n}`);
+  assert.equal(exceptions[0].n, 0, 'the flow left unresolved vault exceptions');
 }
 
 main()

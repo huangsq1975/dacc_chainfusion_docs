@@ -31,7 +31,9 @@ die() { echo "error: $*" >&2; exit 1; }
 [ -x "$NODE18_BIN/node" ] || die "Node 18 not found (set NODE18_BIN to its bin directory)"
 [ -f "$DQ_API_DIR/.env.main.local" ] || die "$DQ_API_DIR/.env.main.local is missing (see the digiquick-api README)"
 [ -f "$MOCKSERVER_DIR/keys/dq-public.pem" ] || die "mockserver keys are missing ($MOCKSERVER_DIR/keys)"
-case "$E2E_DB" in *e2e*) ;; *) die "E2E_DB must contain 'e2e'; it is dropped and recreated" ;; esac
+[[ "$E2E_DB" =~ ^digiquick_e2e_[a-z0-9_]+$ && ${#E2E_DB} -le 63 ]] \
+  || die "E2E_DB must start with digiquick_e2e_, use lowercase ASCII letters, digits or underscores, and be at most 63 characters"
+readonly DQ_API_DIR MOCKSERVER_DIR E2E_WORK_DIR E2E_DB MAIN_PORT MOCK_PORT NODE16_BIN NODE18_BIN
 
 mkdir -p "$E2E_WORK_DIR/build" "$E2E_WORK_DIR/logs" "$E2E_WORK_DIR/disk"
 PIDS=()
@@ -68,10 +70,15 @@ fi
 env_exports="$(NODE_PATH="$DQ_API_DIR/node_modules" "$NODE16_BIN/node" "$HERE/read-env.js" "$DQ_API_DIR/.env.main.local")" \
   || die "could not read $DQ_API_DIR/.env.main.local"
 eval "$env_exports"
+case "${DATABASE_HOST:-}" in
+  127.0.0.1|::1|localhost) ;;
+  *) die "database recreation requires a loopback DATABASE_HOST" ;;
+esac
+[ "$E2E_DB" != "${DATABASE_NAME:-}" ] || die "E2E_DB must differ from DATABASE_NAME in .env.main.local"
 set -a
 NODE_ENV=development
 DATABASE_NAME="$E2E_DB"
-LOCAL_DISK_DIR_PATH="$E2E_WORK_DIR/disk"
+LOCAL_DISK_DIR_PATH="$(mktemp -d "$E2E_WORK_DIR/disk/run.XXXXXX")"
 API_SERVER_BASE_URL="http://localhost:$MAIN_PORT"
 INIT_SUPER_ADMIN_EMAIL=super@e2e.test
 # no real mail, price lookups or pinning (mail goes to logs/mail.jsonl through no-mail.js)
@@ -96,8 +103,7 @@ export DQ_API_DIR E2E_WORK_DIR MAIN_PORT MOCK_PORT
 set +a
 
 # --------------------------------------------------------------------------- fresh state
-rm -f "$E2E_WORK_DIR/state.json" "$E2E_WORK_DIR"/logs/*.log "$E2E_WORK_DIR/logs/mail.jsonl"
-rm -rf "${E2E_WORK_DIR:?}/disk"/*
+rm -f "$E2E_WORK_DIR/state.json" "$E2E_WORK_DIR/logs/mail.jsonl"
 echo "== recreating database $E2E_DB"
 NODE_PATH="$DQ_API_DIR/node_modules" "$NODE16_BIN/node" -e '
   const { Client } = require("pg");
@@ -114,7 +120,7 @@ NODE_PATH="$DQ_API_DIR/node_modules" "$NODE16_BIN/node" -e '
 echo "== starting mockserver :$MOCK_PORT"
 (
   cd "$MOCKSERVER_DIR"
-  PORT="$MOCK_PORT" MOCK_API_KEY="$AEGIS_VAULT_API_KEY" \
+  HOST=127.0.0.1 PORT="$MOCK_PORT" MOCK_API_KEY="$AEGIS_VAULT_API_KEY" \
   MOCK_PUBLIC_KEY_FILE="$MOCKSERVER_DIR/keys/dq-public.pem" \
   MOCK_WEBHOOK_URL="http://127.0.0.1:$MAIN_PORT/aegis-vault/webhook" \
   MOCK_WEBHOOK_SECRET="$AEGIS_VAULT_WEBHOOK_SECRET" \
