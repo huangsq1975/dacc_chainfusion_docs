@@ -100,7 +100,7 @@
 | D2 | **誰能登記** | 機構投資人，且 `vaultOnboardingStatus = COMPLETED`（有已完成的託管錢包）、投資人資格有效。用 `CompanyGuard` 擋發行方 | 一個投資人只有一個託管錢包（`VaultWallets` 的 `CUSTODY`）；發行方不允許提領到自己的地址是產品決定，API 本身不擋（第 0 節） |
 | D3 | **地址屬於本人怎麼確認**（已確認，上線前待合規確認） | 投資人在登記時勾選聲明「此地址由本公司控制」並填用途說明；admin（`MANAGE_INVESTOR_KYC`）審核通過後才送 ⑤。不做簽章證明 | ⑤ 只收 `referenceId`、`name`、`network`、`address`，帶 `owner` 或證明文件回 400（v0.12 §7.2），確認只能在 DQ 這邊做；機構常用多簽或合約錢包，簽訊息不一定可行。合規要收證明文件時，再加上傳 |
 | D4 | **地址規則** | `0x` 加 40 個十六進位字元；比對一律轉小寫，存原樣。網路固定用 `AEGIS_VAULT_NETWORK`。拒絕：同一投資人重複登記（不含已拒、已撤回）、其他投資人已登記、任何 `VaultWallets.address`（DQ 建的託管或發行方錢包）。每位投資人最多 5 個進行中或可用的地址 | mock 對託管錢包地址與同客戶重複回 `422 WHITELISTED_WALLET_INVALID`，DQ 先擋，不用佔一個 referenceId；同一地址給兩位投資人會讓登記冊分不清持有人 |
-| D5 | **⑤⑥ 怎麼送** | 一個 `BusinessIntent`（`type = EXTERNAL_ADDRESS`），照 M3 開戶的做法：先只有 ⑤（`sealed = false`）；⑤ `COMPLETED` 拿到 `whitelistedWalletId` 後，在同一個交易 `appendRequests` ⑥ 並 seal。referenceId：`dq-xa-<id>-a<attempt>-register`、`dq-xa-<id>-a<attempt>-whitelist`。結果由 `syncIntent` 從資料庫重算，webhook 與輪詢的先後不影響 | 沿用 M1 的佇列、重送、例外佇列；⑥ 的 `queueKey` 已是託管錢包，`409 WALLET_LOCKED_BY_PENDING_UPDATE` 是 retryable，M1 會用同一個 referenceId 重送 |
+| D5 | **⑤⑥ 怎麼送** | 一個 `BusinessIntent`（`type = EXTERNAL_ADDRESS`），照 M3 開戶的做法：先只有 ⑤（`sealed = false`）；⑤ `COMPLETED` 拿到 `whitelistedWalletId` 後，在同一個交易 `appendRequests` ⑥ 並 seal。referenceId：`dq-xa-<id>-register`、`dq-xa-<id>-whitelist`（被駁回或失敗的地址重新登記時是新的一筆，`<id>` 不會重複，所以不帶 attempt）。結果由 `syncIntent` 從資料庫重算，webhook 與輪詢的先後不影響 | 沿用 M1 的佇列、重送、例外佇列；⑥ 的 `queueKey` 已是託管錢包，`409 WALLET_LOCKED_BY_PENDING_UPDATE` 是 retryable，M1 會用同一個 referenceId 重送 |
 | D6 | **狀態** | `PENDING_REVIEW` →（admin 退回）`REJECTED`／（投資人撤回）`WITHDRAWN`／（核准）`REGISTERING`（⑤）→ `WHITELISTING`（⑥）→ `ACTIVE`；⑤ 或 ⑥ 被 Aegis 拒絕、`KYT_FAILED`、例外被關閉 → `FAILED`（存原因給投資人看）；admin 停用 → `DISABLED` | 投資人要看到進度與被拒原因；`FAILED` 的地址要重新登記（新的一筆） |
 | D7 | **停用** | admin 可以把 `ACTIVE` 的地址改成 `DISABLED`（必填原因）：之後不能用它申請提領；已在進行的提領不受影響。Aegis 端的外部地址與提領白名單不變，要移除時請 Aegis 在後台處理 | 指南沒有刪除外部地址或移出提領白名單的 API |
 | D8 | **環境開關**（已確認） | **不加**環境變數。程式上線後 dev、stg、正式環境都開放；`KYT_NOT_AVAILABLE_FOR_NETWORK` 依 D9 處理 | 指南 v0.12 §13：正式環境的 Open API 要在 Conflux KYT 接上後才提供，不會有「有連線但沒有 KYT」的期間；少一個環境變數，部署也不用另外設定 |
@@ -119,7 +119,7 @@ A：migration `1789000014000-AddExternalAddresses`
 
 | 表 | 重點欄位 |
 | --- | --- |
-| `ExternalAddresses` | `investorId`、`vaultClientId`、`custodyWalletId`（`VaultWallets.id`）、`network`、`address`、`addressLower`（索引）、`name`、`purpose`（投資人填的用途）、`declaredAt`、`declaredBy`（客戶帳號）、`status`（D6）、`whitelistedWalletId`（唯一，⑤ 完成後）、`attempt`、`intentId`、`reviewedBy`、`reviewedAt`、`reviewNote`、`failureCode`、`failureReason`、`disabledBy`、`disabledAt`、`disabledReason`、`createdAt`、`updatedAt` |
+| `ExternalAddresses` | `investorId`、`vaultClientId`、`custodyWalletId`（`VaultWallets.id`）、`network`、`address`、`addressLower`（索引）、`name`、`purpose`（投資人填的用途）、`declaredAt`、`declaredBy`（客戶帳號）、`status`（D6）、`whitelistedWalletId`（⑤ 完成後；一般索引，不設唯一：⑥ 失敗後重新登記可能拿到同一個 id）、`businessIntentId`（唯一）、`reviewedBy`、`reviewedAt`、`reviewNote`、`failureCode`、`failureReason`、`disabledBy`、`disabledAt`、`disabledReason`、`activatedAt`、`createdAt`、`updatedAt` |
 
 - 部分唯一索引：同一 `addressLower` + `network` 在 `REJECTED`、`WITHDRAWN`、`FAILED` 以外只能有一筆（D4）。
 - `down()` 刪表；`NotificationKind` 是字串欄位，不用改 enum。
