@@ -7,7 +7,9 @@
   - `digiquick-api`、`digiquick-admin`：`v2/feature/vault-deposit-declaration`，從 `origin/v2/develop` 開（api `9808fad`，含外部地址 #66；admin `a6d3e01`，含 #132）
   - `mockserver`：`feature/deposits`，從 `origin/main` `99a4c01` 開（mockserver#2 還沒合併，見第 5 節）
   - `digiquick-app`：沒有改動（入金申報只有 admin 操作）
-- 狀態：程式完成，**還沒 commit、沒開 PR**。lint、`yarn build main`、`yarn build listener`、admin `yarn build`、api 單元測試（317 通過）、mockserver `npm test`（17 通過）都過。**整合測試還沒跑**（需要 `_it` 資料庫，見第 4 節）
+- Commit：api `4201f0e feat: cold-wallet deposit declaration (api)`、admin `0dc323a feat: cold-wallet deposits page (admin)`、mockserver `e4bcca0`
+- PR：[digiquick-api#67](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/67)、[digiquick-admin#133](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/133)（base `v2/develop`）、[mockserver#3](https://github.com/huangsq1975/mockserver/pull/3)（base `main`），說明互相連結
+- 狀態：已開 PR，等待審核。lint、`yarn build main`、`yarn build listener`、admin `yarn build`、api 單元測試（317 通過）、mockserver `npm test`（17 通過）都過。**整合測試還沒跑**（需要 `_it` 資料庫，見第 4 節）
 
 ## 0. 決定
 
