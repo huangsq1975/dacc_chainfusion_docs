@@ -5,11 +5,11 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)
 - Repo 與分支：
   - `digiquick-api`、`digiquick-admin`：`v2/feature/vault-deposit-declaration`，從 `origin/v2/develop` 開（api `9808fad`，含外部地址 #66；admin `a6d3e01`，含 #132）
-  - `mockserver`：`feature/deposits`，從 `origin/main` `99a4c01` 開（mockserver#2 還沒合併，見第 5 節）
+  - `mockserver`：`feature/deposits`，從 `origin/main` `99a4c01` 開，與外部地址的 KYT 模擬整合（見第 5 節）。
   - `digiquick-app`：沒有改動（入金申報只有 admin 操作）
 - Commit：api `4201f0e feat: cold-wallet deposit declaration (api)`、admin `0dc323a feat: cold-wallet deposits page (admin)`、mockserver `e4bcca0`
 - PR：[digiquick-api#67](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/67)、[digiquick-admin#133](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/133)（base `v2/develop`）、[mockserver#3](https://github.com/huangsq1975/mockserver/pull/3)（base `main`），說明互相連結
-- 狀態：已開 PR。第一次審核 3 個問題（第 6 節）、第二次審核 2 個並行問題（第 7 節）已修正，等待再審。lint、`yarn build main`、`yarn build listener`、admin `yarn build`、api 單元測試（321 通過）、mockserver `npm test`（17 通過）、入金整合測試（9 通過）都過
+- 狀態：API 與管理後台已合併到 `v2/develop`，合併提交分別為 `7833dae`、`bc72088`。兩輪審核的修正均已複測通過（第 6、7 節）。Aegis Dev 實機聯測待執行。
 
 ## 0. 決定
 
@@ -46,7 +46,7 @@
 - `VaultRequests.declareDeposit(clientId, {referenceId, depositId})`（`core/vault/models/vault-request-spec.ts`）：`operationType` `CRYPTO_DEPOSIT`、`queueKey` null。
 - `VaultWebhookService.setDepositEventHandler`：沒有 request 的事件裡，`eventType = DEPOSIT_DETECTED` 交給入金模組，其他照舊交給 M9。都在 webhook 的交易裡。
 - `VaultDepositService`：
-  - `record(view, fresh)`：新的一筆依 D2 建立；`AUTO` 且 `PENDING_DECLARATION` 為 `DECLARING`（下一次 sync 送申報），其他依冷錢包狀態推出初始狀態，`NEEDS_REVIEW` 通知 admin。已存在的只在 `fresh`（剛查回來）時更新 `aegisStatus`。
+  - `record(view, readAt)`：新的一筆依 D2 建立；`AUTO` 且 `PENDING_DECLARATION` 為 `DECLARING`（下一次 sync 送申報），其他依冷錢包狀態推出初始狀態，`NEEDS_REVIEW` 通知 admin。已存在的紀錄只套用較新的查詢結果，webhook 傳入 `null`，保留已存的狀態。
   - `declare(id, adminId, note)`、`ignore(id, adminId, reason)`（D3）：只有 `NEEDS_REVIEW`、`REJECTED` 可以；CMTAT 代幣不能申報；備註、原因必填，最多 500 字。每次申報 `attempt + 1`，建新的意圖與 referenceId（D4）。
   - `syncDeposit(id)`：需要時重讀 deposit（端點 20）、關自己處理的例外、`AUTO` 還沒送的送申報、存狀態；變成 `NEEDS_REVIEW` 通知 `DEPOSIT_NEEDS_REVIEW`，變成 `REJECTED`／`QUARANTINED` 通知 `DEPOSIT_REJECTED`。由 `vault.request-changed`（`CRYPTO_DEPOSIT`）、`vault.intent-changed`（`VAULT_DEPOSIT`）、webhook、cron 觸發；用列鎖串行。
   - `TECHNICAL_RETRY`、`KYT_UNAVAILABLE`（至少 5 分鐘）由 M1 自動重送，入金模組不用管。
@@ -76,7 +76,7 @@
 
 - 新頁 `pages/vaultDeposits`，側邊欄 ASSET 下的「Cold-Wallet Deposits」。
 - 上方 `GasBalanceTable`：公司、錢包用途、可用數量、跌破時間（有 `gasLowSince` 標紅）。
-- `VaultDepositList`：狀態篩選（預設「Needs a decision」= `NEEDS_REVIEW` + `REJECTED`）；每筆顯示數量、公司、錢包用途、狀態、自動／人工、偵測時間、來源、txHash、原因、決定者與備註；展開冷錢包請求沿用 `components/VaultRequests/`。有 `SUBMIT_VAULT_REQUESTS` 才有「DECLARE…」（代幣沒有）、「DECLARE AGAIN…」、「DO NOT DECLARE…」。
+- `VaultDepositList`：狀態篩選預設「Needs attention」，包含 `NEEDS_REVIEW`、`REJECTED`、`QUARANTINED`。每筆顯示數量、公司、錢包用途、狀態、自動／人工、偵測時間、來源、txHash、原因、決定者與備註。展開冷錢包請求沿用 `components/VaultRequests/`。有 `SUBMIT_VAULT_REQUESTS` 才可申報、重新申報或標記不申報。CMTAT 代幣入金只能標記為不申報。
 - `utils/hooks/types.ts` 用 codegen 產生（只有新增）。
 
 ## 3. mockserver
@@ -99,10 +99,11 @@
 
 - **jest 要用 Node 18 以上執行整合測試**：測試用 `process.execPath` 啟動 mockserver，mockserver 需要 Node 18（全域 `fetch`）。用 Node 16 跑時 mock 送不出 webhook，幾乎所有案例都會逾時。
 - 2026-12-07 本機（Node 18、臨時 Postgres 13）結果：入金 7 通過；`settlement`、`cmtat-setup` 通過（migration 回退步數的調整沒問題）；外部地址用 mockserver#2 的分支 9 通過（用沒有 #2 的 `feature/deposits` 時，200 字名稱與之後一個案例會失敗，屬預期）；mockserver#2 與 #3 合併後 `npm test` 18 通過、入金整合測試 7 通過。
+- 主幹合併前複測：整合 #2 與 #3 並修正入金列表游標後，mockserver 的 20 項測試全數通過。已合併的 DigiQuick API 搭配同一版 mockserver 跑了 40 項 PostgreSQL 整合測試，涵蓋入金申報、外部地址與冷錢包 API 請求，全部通過。
 
 ## 5. 待辦與注意
 
-- mockserver#2（`kytCheck` 帶 `state`、`kytNoScore`）還沒合併；`feature/deposits` 呼叫 `kytCheck(…, state)`，在 `main` 上多的參數會被忽略。兩個都合併時 `src/store.js`（兩邊各加的 state 欄位）與 `test/api.test.js`（兩邊各加的測試）會衝突，兩邊都保留即可（已試合併驗證）。
+- [mockserver #3](https://github.com/huangsq1975/mockserver/pull/3) 整合 [#2 的 KYT 保留機制](https://github.com/huangsq1975/mockserver/pull/2)，保留兩組狀態欄位與測試。入金列表依 SPEC v0.10 §3.5.11 使用十進位 `depositId` 作為游標。
 - SPEC 沒說 `DEPOSIT_DETECTED` 之外 deposit 狀態變化會不會有事件，所以 DigiQuick 以申報請求的結果加重讀 deposit 為準（D7），列表補查只看 `PENDING_DECLARATION`、`REJECTED`。
 - 第一次看到就已經是 `UNDER_REVIEW` 的入金（別人申報的）會一直是 `DECLARING`，cron 每次重讀一次，直到冷錢包有最終狀態。
 
