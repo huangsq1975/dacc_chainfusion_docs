@@ -5,8 +5,8 @@
 - 決定（使用者，2026-12-07）：**gas 由 Aegis 補**；**投資人可以提領到自己的地址，發行方不可以**（見[外部地址開發流程](digiquick-bond-cmtat-external-address-dev-plan.md)第 0 節）
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)（第 6 節 AI 規則）
 - Repo：`digiquick-api`、`digiquick-admin`、`mockserver`（`digiquick-app` 不用改）
-- 基準：`origin/v2/develop`（api `8cda0e9`、admin `2aa2129`）；mockserver `origin/main` `99a4c01`
-- 狀態：計畫，尚未開發。第 2 節的決定都是「建議」，開發前請使用者確認。串接指南還沒有發布含入金的版本，欄位依 SPEC v0.10；新版指南發布後要再核對第 3 節
+- 開發基準：`origin/v2/develop`（api `9808fad`、admin `a6d3e01`）；mockserver `origin/main` `99a4c01`
+- 狀態：D2–D10 已採用，[API #67](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/67) 與 [後台 #133](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/133) 已合併到 `v2/develop`。實作差異以[開發紀錄](digiquick-bond-cmtat-deposit-declaration-dev-notes.md)為準，Aegis Dev 實機聯測待執行。
 
 ## 為什麼要做
 
@@ -16,7 +16,7 @@ DQ 用 API 建的冷錢包客戶（`API_ONLY`）沒有能登入冷錢包申報�
 
 投資人提領到自己的地址時，gas 由投資人託管錢包的 CFX 付（指南 §7.6），這些 CFX 也由 Aegis 補、DQ 申報。投資人的其他操作（mint、burn、轉讓）都由發行方 maker 簽，不用投資人的 gas。
 
-DQ 現在收到 `DEPOSIT_DETECTED` 時只存進 `VaultCallbacks`：事件沒有 `request`，`VaultWebhookService` 交給 M9 的 `recordOperationEvent`，它看到沒有 `requestId` 就略過。不會出錯，但沒有人處理。mockserver 也還沒有入金。
+開發前，DQ 會把 `DEPOSIT_DETECTED` 存入 `VaultCallbacks`，後續由於事件沒有 `requestId` 而略過。入金申報模組已接手這類事件，mockserver 也已加入入金偵測、查詢與申報。
 
 ## 估算
 
@@ -69,7 +69,7 @@ DQ 現在收到 `DEPOSIT_DETECTED` 時只存進 `VaultCallbacks`：事件沒有 
 
 ## 3. 設計
 
-### 3.1 資料（migration `1789000014000-AddVaultDeposits`）
+### 3.1 資料（migration `1789000015000-AddVaultDeposits`）
 
 | 表 | 重點欄位 |
 | --- | --- |
@@ -146,7 +146,7 @@ DQ 現在收到 `DEPOSIT_DETECTED` 時只存進 `VaultCallbacks`：事件沒有 
    7. `api.graphql`。
 4. **admin**：`yarn codegen` 後做第 3.5 節。
 5. **每個 repo commit 前**：api `yarn lint`、`yarn build main`、`yarn build listener`；admin `yarn lint`、`yarn build`；mockserver `npm test`。pre-commit 不可跳過。
-6. **commit／push／開 PR 只在使用者要求時做**：api、admin base `v2/develop`，mockserver base `main`，說明互相連結；列出 migration `1789000014000-AddVaultDeposits`、新環境變數 `VAULT_GAS_LOW_WATER`（listener，選填）。
+6. **commit／push／開 PR 只在使用者要求時做**：api、admin base `v2/develop`，mockserver base `main`，說明互相連結；列出 migration `1789000015000-AddVaultDeposits`、新環境變數 `VAULT_GAS_LOW_WATER`（listener，選填）。
 7. **不做**：合併 PR、推到 `develop`／`main`、打 tag、上正式環境。
 8. 開發紀錄寫成 `digiquick-bond-cmtat-deposit-declaration-dev-notes.md`。
 

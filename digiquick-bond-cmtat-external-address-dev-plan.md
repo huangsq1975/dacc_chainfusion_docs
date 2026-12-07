@@ -6,9 +6,9 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)（第 6 節 AI 規則）
 - Repo：`digiquick-api`、`digiquick-app`、`digiquick-admin`、`mockserver`
 - 基準：`origin/v2/develop`（api `8cda0e9`，已含 M1–M11 與依指南 v0.11 的修改；app `adebebe`、admin `2aa2129`）
-- 狀態：計畫，尚未開發。**只開放投資人**（2026-12-07，見第 0 節）。D3、D8、D10、D11 已由使用者確認（D3 另待合規同事確認），第 2 節其他決定照「建議」
+- 狀態：A 期已合併到 `v2/develop`（[API #66](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/66)、[APP #140](https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/140)、[後台 #132](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/132)）。B 期提領仍在規劃。**只開放投資人**（見第 0 節）。D3、D8、D10、D11 已由使用者確認，D3 上線前仍待合規確認。
 
-投資人的 bond 代幣預設放在 Aegis 替他建的託管錢包。本功能讓投資人登記**自己的外部地址**（自行保管），把它加進託管錢包的提領白名單，之後可以把代幣提領過去。冷錢包的請求格式在 M1 已寫好（`core/vault/models/vault-request-spec.ts` 的 `createWhitelistedWallet`、`addToWalletWhitelist`、`withdrawal`），但只有測試在用；這次補上業務流程、資料、畫面與對帳。
+投資人的 bond 代幣預設放在 Aegis 替他建的託管錢包。A 期讓投資人登記**自己的外部地址**（自行保管），再加進託管錢包的提領白名單。B 期規劃接上提領、外部持倉對帳、付息與贖回。
 
 分兩期：
 
@@ -124,7 +124,7 @@ A：migration `1789000014000-AddExternalAddresses`
 - 部分唯一索引：同一 `addressLower` + `network` 在 `REJECTED`、`WITHDRAWN`、`FAILED` 以外只能有一筆（D4）。
 - `down()` 刪表；`NotificationKind` 是字串欄位，不用改 enum。
 
-B：migration `1789000015000-AddWithdrawals`
+B：另建提領 migration，編號於開發時確認。`1789000015000` 已用於入金申報（`AddVaultDeposits`）。
 
 - `LifecycleChanges` 加 `toWhitelistedWalletId`、`externalAddressId`、`withdrawalIntentId`；`kind` 加 `WITHDRAWAL`、`step` 加 `WITHDRAWAL`。
 - `RegisterEntries` 加 `walletKind`（預設 `CUSTODY`，既有資料不用回填）、`kind` 加 `WITHDRAWAL`。
