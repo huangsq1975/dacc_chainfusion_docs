@@ -9,7 +9,7 @@
   - `digiquick-app`：沒有改動（入金申報只有 admin 操作）
 - Commit：api `4201f0e feat: cold-wallet deposit declaration (api)`、admin `0dc323a feat: cold-wallet deposits page (admin)`、mockserver `e4bcca0`
 - PR：[digiquick-api#67](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/67)、[digiquick-admin#133](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/133)（base `v2/develop`）、[mockserver#3](https://github.com/huangsq1975/mockserver/pull/3)（base `main`），說明互相連結
-- 狀態：已開 PR，等待審核。lint、`yarn build main`、`yarn build listener`、admin `yarn build`、api 單元測試（317 通過）、mockserver `npm test`（17 通過）都過。**整合測試還沒跑**（需要 `_it` 資料庫，見第 4 節）
+- 狀態：已開 PR。第一次審核找到 3 個問題，已修正（第 6 節），等待再審。lint、`yarn build main`、`yarn build listener`、admin `yarn build`、api 單元測試（320 通過）、mockserver `npm test`（17 通過）、入金整合測試（7 通過）都過
 
 ## 0. 決定
 
@@ -90,17 +90,28 @@
 
 ## 4. 測試
 
-- 單元：`core/vault-deposit/models/vault-deposit.spec.ts`（16）、通知清單。
-- 整合 `core/vault-deposit/test/vault-deposit.integration.spec.ts`（跟 mockserver `feature/deposits` 一起）：gas 自動申報與低水位通知只發一次（D2、D5）、人工申報與不申報（D3）、被拒後重新申報 `-a2`（D4）、KYT 拒絕交給 admin 且例外自動關閉（D8）、隔離後不能再申報（D4）、事件漏掉時靠列表補記（D6）。**還沒跑過**：
+- 單元：`core/vault-deposit/models/vault-deposit.spec.ts`（18）、`services/vault-deposit-service.spec.ts`（1，單一錢包連線失敗）、通知清單。
+- 整合 `core/vault-deposit/test/vault-deposit.integration.spec.ts`（7 個）：gas 自動申報與低水位通知只發一次（D2、D5）、人工申報與不申報（D3）、被拒後例外自動關閉並重新申報 `-a2`（D4）、KYT 拒絕交給 admin 且例外自動關閉（D8）、隔離後不能再申報（D4）、明細查詢 503 時維持 `DECLARING`，恢復後才 `COMPLETED`（D7）、事件漏掉時靠列表補記（D6）。
 
   ```bash
   VAULT_DEPOSIT_IT_DATABASE_URL=postgres://…/digiquick_dep_it VAULT_IT_MOCKSERVER_DIR=../mockserver yarn test core/vault-deposit/test
   ```
 
-  也要重跑 `settlement`、`cmtat-setup`（migration 回退步數改了）與外部地址的整合測試。
+- **jest 要用 Node 18 以上執行整合測試**：測試用 `process.execPath` 啟動 mockserver，mockserver 需要 Node 18（全域 `fetch`）。用 Node 16 跑時 mock 送不出 webhook，幾乎所有案例都會逾時。
+- 2026-12-07 本機（Node 18、臨時 Postgres 13）結果：入金 7 通過；`settlement`、`cmtat-setup` 通過（migration 回退步數的調整沒問題）；外部地址用 mockserver#2 的分支 9 通過（用沒有 #2 的 `feature/deposits` 時，200 字名稱與之後一個案例會失敗，屬預期）；mockserver#2 與 #3 合併後 `npm test` 18 通過、入金整合測試 7 通過。
 
 ## 5. 待辦與注意
 
-- mockserver#2（`kytCheck` 帶 `state`、`kytNoScore`）還沒合併；`feature/deposits` 呼叫 `kytCheck(…, state)`，在 `main` 上多的參數會被忽略。兩個都合併時，README 與 `store.js` 可能有衝突要手動合。
+- mockserver#2（`kytCheck` 帶 `state`、`kytNoScore`）還沒合併；`feature/deposits` 呼叫 `kytCheck(…, state)`，在 `main` 上多的參數會被忽略。兩個都合併時 `src/store.js`（兩邊各加的 state 欄位）與 `test/api.test.js`（兩邊各加的測試）會衝突，兩邊都保留即可（已試合併驗證）。
 - SPEC 沒說 `DEPOSIT_DETECTED` 之外 deposit 狀態變化會不會有事件，所以 DigiQuick 以申報請求的結果加重讀 deposit 為準（D7），列表補查只看 `PENDING_DECLARATION`、`REJECTED`。
 - 第一次看到就已經是 `UNDER_REVIEW` 的入金（別人申報的）會一直是 `DECLARING`，cron 每次重讀一次，直到冷錢包有最終狀態。
+
+## 6. 第一次審核的修正
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| 申報被拒或隔離後仍顯示「申報中」，無法重新申報 | Aegis 拒絕時 M1 會在申報請求開例外；`deriveDepositStatus` 在例外未關時一律算 `DECLARING`，所以不重讀 deposit，也不會變 `REJECTED`／`QUARANTINED` | 新增 `isAegisRejection`（`REJECTED` 且不是 `TECHNICAL_RETRY`）：視為申報結束、重讀 deposit 決定 `REJECTED` 或 `QUARANTINED`；`selfHandledException` 一併由 DigiQuick 關閉這個例外（在入金頁處理）。`TECHNICAL_RETRY` 照舊由 M1 重送 |
+| 明細查詢暫時失敗（503）時提前標 `COMPLETED` | 申報請求完成就算入帳，沒有確認重讀成功；該筆離開 `DECLARING`，cron 不再補查 | 需要重讀的結果（`needsRefresh`）在重讀失敗時不套用，狀態維持（`DECLARING` 由 listener 再同步）；請求結束後的各種結果都要求重讀 |
+| 單一錢包連線失敗中斷整個 gas 查詢 | `client.get` 連線錯誤會 throw | 新增 `read()`：連線錯誤、逾時當成 `httpStatus 0`，該錢包顯示「Could not read」；明細重讀、列表補查也改用它 |
+
+admin：預設篩選改為「Needs attention」（`NEEDS_REVIEW`、`REJECTED`、`QUARANTINED`），隔離的入金不用切換篩選就看得到。
