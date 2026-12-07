@@ -9,7 +9,7 @@
   - `digiquick-app`：沒有改動（入金申報只有 admin 操作）
 - Commit：api `4201f0e feat: cold-wallet deposit declaration (api)`、admin `0dc323a feat: cold-wallet deposits page (admin)`、mockserver `e4bcca0`
 - PR：[digiquick-api#67](https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/67)、[digiquick-admin#133](https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/133)（base `v2/develop`）、[mockserver#3](https://github.com/huangsq1975/mockserver/pull/3)（base `main`），說明互相連結
-- 狀態：已開 PR。第一次審核找到 3 個問題，已修正（第 6 節），等待再審。lint、`yarn build main`、`yarn build listener`、admin `yarn build`、api 單元測試（320 通過）、mockserver `npm test`（17 通過）、入金整合測試（7 通過）都過
+- 狀態：已開 PR。第一次審核 3 個問題（第 6 節）、第二次審核 2 個並行問題（第 7 節）已修正，等待再審。lint、`yarn build main`、`yarn build listener`、admin `yarn build`、api 單元測試（321 通過）、mockserver `npm test`（17 通過）、入金整合測試（9 通過）都過
 
 ## 0. 決定
 
@@ -91,7 +91,7 @@
 ## 4. 測試
 
 - 單元：`core/vault-deposit/models/vault-deposit.spec.ts`（18）、`services/vault-deposit-service.spec.ts`（1，單一錢包連線失敗）、通知清單。
-- 整合 `core/vault-deposit/test/vault-deposit.integration.spec.ts`（7 個）：gas 自動申報與低水位通知只發一次（D2、D5）、人工申報與不申報（D3）、被拒後例外自動關閉並重新申報 `-a2`（D4）、KYT 拒絕交給 admin 且例外自動關閉（D8）、隔離後不能再申報（D4）、明細查詢 503 時維持 `DECLARING`，恢復後才 `COMPLETED`（D7）、事件漏掉時靠列表補記（D6）。
+- 整合 `core/vault-deposit/test/vault-deposit.integration.spec.ts`（9 個）：webhook 與列表同時記錄同一筆只有一列、一則通知；重新申報前開始、較晚返回的查詢不套用（D4、D7）；gas 自動申報與低水位通知只發一次（D2、D5）、人工申報與不申報（D3）、被拒後例外自動關閉並重新申報 `-a2`（D4）、KYT 拒絕交給 admin 且例外自動關閉（D8）、隔離後不能再申報（D4）、明細查詢 503 時維持 `DECLARING`，恢復後才 `COMPLETED`（D7）、事件漏掉時靠列表補記（D6）。
 
   ```bash
   VAULT_DEPOSIT_IT_DATABASE_URL=postgres://…/digiquick_dep_it VAULT_IT_MOCKSERVER_DIR=../mockserver yarn test core/vault-deposit/test
@@ -115,3 +115,12 @@
 | 單一錢包連線失敗中斷整個 gas 查詢 | `client.get` 連線錯誤會 throw | 新增 `read()`：連線錯誤、逾時當成 `httpStatus 0`，該錢包顯示「Could not read」；明細重讀、列表補查也改用它 |
 
 admin：預設篩選改為「Needs attention」（`NEEDS_REVIEW`、`REJECTED`、`QUARANTINED`），隔離的入金不用切換篩選就看得到。
+
+## 7. 第二次審核的修正（並行）
+
+| 問題 | 原因 | 修正 |
+| --- | --- | --- |
+| webhook 與排程同時記錄同一筆入金時撞唯一鍵 | `record` 先查再插入；兩個交易都查不到，後插入的撞 `UQ_VaultDeposits_depositId` | `VaultDepositRepo.insertIfAbsent`（`INSERT … ON CONFLICT DO NOTHING RETURNING id`）。沒插入的一方等對方提交後鎖定那一列，照「已存在」處理（只套用較新的查詢結果、不重複通知） |
+| 舊查詢結果覆蓋重新申報後的 Aegis 狀態 | 查 deposit 在列鎖外，較早開始、較晚返回的查詢（第一次申報的 `REJECTED`）覆蓋了第二次申報後的 `COMPLETED` | 查詢結果單調套用：`lastSyncedAt` 改為「已套用查詢的開始時間」，只套用開始時間比它晚的（`isNewerRead`）；開始新申報時把 `lastSyncedAt` 設為當下，之前開始的查詢一律作廢。明細重讀與列表補查都適用；webhook 的快照不覆蓋。被作廢時狀態不變（`DECLARING` 由 listener 再同步） |
+
+兩個新整合測試在修正前的程式（`35b36ac`）上分別重現唯一鍵錯誤與 `aegisStatus` 被寫回 `REJECTED`，修正後通過。沒有 migration 變更（`lastSyncedAt` 只改用途）。時間用各程序的時鐘；main 與 listener 都可能查，兩台時鐘差距大於查詢間隔時仍可能有誤差。
