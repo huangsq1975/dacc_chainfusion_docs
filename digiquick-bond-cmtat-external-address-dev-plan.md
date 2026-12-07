@@ -2,11 +2,11 @@
 
 - 日期：2026-12-07
 - 依據：[串接指南 v0.12](digiquick-integration-guide-v0.12.md) §1.4、§5.2、§7.1、§7.2 ⑤⑥、§7.3 ⑪、§7.4、§7.6、§11、§12（Dev 開放範圍以 v0.12 為準）；[串接指南 v0.10](digiquick-integration-guide-v0.10.md) 對照；[整體改動說明](digiquick-bond-cmtat-vault-changes.md) 第 2 節（首發只用託管錢包）；M1、M3、M9、M10、M11 開發紀錄
-- 規格：`cold-wallet-open-api-SPEC-v0.10.md` 不在 repo 裡（`SPEC.md` 是 v0.7，指南 v0.10 對應 SPEC v0.8，v0.12 對應 SPEC v0.9），本文件只依指南。拿到 SPEC 後要再核對第 3 節的欄位
+- 規格：寫本文件時 `cold-wallet-open-api-SPEC-v0.10.md` 還不在 repo 裡，第 1–7 節只依指南。SPEC v0.10 已在 2026-12-07 加入，第 0 節依它補充
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)（第 6 節 AI 規則）
 - Repo：`digiquick-api`、`digiquick-app`、`digiquick-admin`、`mockserver`
 - 基準：`origin/v2/develop`（api `8cda0e9`，已含 M1–M11 與依指南 v0.11 的修改；app `adebebe`、admin `2aa2129`）
-- 狀態：計畫，尚未開發。第 2 節的決定都是「建議」，開發前請使用者確認
+- 狀態：**不開發**（2026-12-07，見第 0 節）。第 1–7 節保留為當時的規劃紀錄，不再更新
 
 投資人的 bond 代幣預設放在 Aegis 替他建的託管錢包。本功能讓投資人登記**自己的外部地址**（自行保管），把它加進託管錢包的提領白名單，之後可以把代幣提領過去。冷錢包的請求格式在 M1 已寫好（`core/vault/models/vault-request-spec.ts` 的 `createWhitelistedWallet`、`addToWalletWhitelist`、`withdrawal`），但只有測試在用；這次補上業務流程、資料、畫面與對帳。
 
@@ -16,6 +16,29 @@
 | --- | --- | --- | --- |
 | A | 外部地址登記 | ⑤ `POST /v1/clients/{investorId}/whitelisted-wallets`、⑥ `POST …/wallets/{walletId}/whitelisted-wallets` | Step 2（2026-12-04 已上 Dev）；測試憑證在 Step 2、3 一起交付時才給 |
 | B | 提領 | ⑪ 發行方 `BATCH_SET_ALLOWLIST`（對象 `{ whitelistedWalletId }`）、`POST /v1/clients/{investorId}/withdrawals` | Step 4（CMTAT 與提領）；提領的 gas 還要等 Step 3 的入金申報 |
+
+## 0. 結論：不開發（2026-12-07）
+
+使用者決定：
+
+1. **產品上不允許提領到投資人自己的地址。** 本文件的前提是讓投資人自行保管，所以 B 期（提領）取消。也視為不允許把代幣發行或轉讓到投資人的外部地址（下面第 2 點）。
+2. **gas 由 Aegis 補。**
+
+依 [SPEC v0.10](cold-wallet-open-api-SPEC-v0.10.md) 核對，外部地址只有三種用途，都不需要了，所以 A 期（登記外部地址）也取消：
+
+| 用途 | SPEC | 結論 |
+| --- | --- | --- |
+| 提領的目的地 | §3.5.9 | 產品不允許 |
+| 發行方把代幣 mint、`BURN_AND_MINT` 到投資人的 SELF 外部地址 | A7、§4.10 | 一樣是讓投資人自行保管，視為不允許 |
+| 申報入金的來源 | §3.5.11 | `whitelistedWalletId` 是選填；Aegis 補的 gas 來源不屬於客戶，不能登記成 SELF 外部地址（A18） |
+
+影響：
+
+- **程式不用改。** M1 的 `createWhitelistedWallet`、`addToWalletWhitelist`、`withdrawal` 請求格式留著（只有測試在用）。M9 對帳本來就讀 `INVESTOR_EXTERNAL`，外部地址上如果出現持倉會被標成不一致，這正是要的結果。
+- **D12 的 gas 問題改由入金申報處理**：Aegis 補給發行方 admin、maker、custodian 錢包的 CFX 要由 DQ 代為申報才能用（SPEC §3.5.11）。另見 [入金申報開發流程](digiquick-bond-cmtat-deposit-declaration-dev-plan.md)。投資人託管錢包不需要 gas。
+- 如果日後產品改為允許自行保管，從第 1 節重新評估，並依當時的 SPEC 與指南更新。
+
+---
 
 估算 12.5 人天（後端 7.5、APP 2.5、admin 2.5）：
 
