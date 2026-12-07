@@ -6,7 +6,7 @@
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)（第 6 節 AI 規則）
 - Repo：`digiquick-api`、`digiquick-app`、`digiquick-admin`、`mockserver`
 - 基準：`origin/v2/develop`（api `8cda0e9`，已含 M1–M11 與依指南 v0.11 的修改；app `adebebe`、admin `2aa2129`）
-- 狀態：計畫，尚未開發。**只開放投資人**（2026-12-07，見第 0 節）。第 2 節的決定都是「建議」，開發前請使用者確認
+- 狀態：計畫，尚未開發。**只開放投資人**（2026-12-07，見第 0 節）。D3、D8、D10、D11 已由使用者確認（D3 另待合規同事確認），第 2 節其他決定照「建議」
 
 投資人的 bond 代幣預設放在 Aegis 替他建的託管錢包。本功能讓投資人登記**自己的外部地址**（自行保管），把它加進託管錢包的提領白名單，之後可以把代幣提領過去。冷錢包的請求格式在 M1 已寫好（`core/vault/models/vault-request-spec.ts` 的 `createWhitelistedWallet`、`addToWalletWhitelist`、`withdrawal`），但只有測試在用；這次補上業務流程、資料、畫面與對帳。
 
@@ -46,6 +46,16 @@
 - **Step 5 驗收**：SPEC Step 5 驗收 3 要 DQ 以自己的憑證跑到「SELF 提領及到期贖回」，投資人提領開放後與產品一致。
 - 第 6 節第 2、3 題已有答案（gas 由 Aegis 補；SPEC 已提供）。
 
+使用者確認的第 2 節決定（2026-12-07）：
+
+| # | 決定 | 備註 |
+| --- | --- | --- |
+| D3 | 由投資人聲明、admin 審核，不做簽章證明 | 屬合規問題，**開發可以先照這個做，上線前請合規同事確認**；如果合規要收證明文件，再加上傳 |
+| D8 | **不加環境開關**，拿掉 `VAULT_EXTERNAL_ADDRESS_ENABLED`。收到 `KYT_NOT_AVAILABLE_FOR_NETWORK` 時把地址標成 `FAILED`，投資人與 admin 看得到原因 | 指南 v0.12 §13：正式環境的 Open API 要在 Conflux KYT 接上後才提供，DQ 拿到正式連線時 KYT 應已接上；V2 也還沒上正式環境 |
+| D10 | 提領由 admin 核准（`MANAGE_LIFECYCLE`），發行方不參與核准；⑪ 由系統自動以發行方 client 送出 | 發行方會收到 `WITHDRAWAL_COMPLETED` 通知（D13） |
+| D11 | 付息照算給同一位投資人（外部地址的部位併入該投資人的持倉）；到期贖回直接對外部地址 `BATCH_BURN` | 照建議 |
+| — | 代幣不直接發行或轉讓到外部地址，一律先進託管錢包；投資人要自行保管就提領 | M7、M8、M10 的 allowlist、mint、`BURN_AND_MINT` 對象維持只有託管錢包 |
+
 ---
 
 估算 12.5 人天（後端 7.5、APP 2.5、admin 2.5）：
@@ -79,7 +89,7 @@
 - 從外部地址轉回託管錢包（入金）、外部地址之間或外部地址對其他投資人的轉讓（M10 的轉讓只限託管錢包之間）。
 - 在 Aegis 端刪除外部地址或移出提領白名單：指南沒有這個 API（第 6 節第 1 題）。
 - 地址持有權的鏈上簽章證明（D3）。
-- 正式環境開放：要等 Conflux 的 KYT 接上，在那之前功能用環境變數關閉（D8）。
+- 環境開關：不加（D8）。正式環境在 Conflux KYT 接上前不會提供 Open API；萬一收到 `KYT_NOT_AVAILABLE_FOR_NETWORK`，地址標成 `FAILED` 並顯示原因（D9）。
 
 ## 2. 開發前的決定
 
@@ -88,15 +98,15 @@
 | D0 | **分支** | A：三個 repo 從 `origin/v2/develop` 開 `v2/feature/external-address`；B：A 合併後開 `v2/feature/withdrawal`。文件從 `origin/main` 開 `docs/external-address-withdrawal` | 兩期的 Aegis 開放時間差一個 Step，分開 review 與合併 |
 | D1 | **兩期的時程** | A 現在開發，用 mockserver 測完就開 PR；Aegis Dev 聯測等 Step 2、3 交付測試憑證。B 在入金申報完成後開發，Step 4 上 Dev 後聯測 | A 的 API 已在 Dev；B 的提領 gas 依賴入金申報（契約已在 SPEC v0.10，第 0 節） |
 | D2 | **誰能登記** | 機構投資人，且 `vaultOnboardingStatus = COMPLETED`（有已完成的託管錢包）、投資人資格有效。用 `CompanyGuard` 擋發行方 | 一個投資人只有一個託管錢包（`VaultWallets` 的 `CUSTODY`）；發行方不允許提領到自己的地址是產品決定，API 本身不擋（第 0 節） |
-| D3 | **地址屬於本人怎麼確認** | 投資人在登記時勾選聲明「此地址由本公司控制」並填用途說明；admin（`MANAGE_INVESTOR_KYC`）審核通過後才送 ⑤。不做簽章證明 | ⑤ 只收 `referenceId`、`name`、`network`、`address`，帶 `owner` 或證明文件回 400（v0.12 §7.2），確認只能在 DQ 這邊做；機構常用多簽或合約錢包，簽訊息不一定可行。合規要收證明文件時，再加上傳 |
+| D3 | **地址屬於本人怎麼確認**（已確認，上線前待合規確認） | 投資人在登記時勾選聲明「此地址由本公司控制」並填用途說明；admin（`MANAGE_INVESTOR_KYC`）審核通過後才送 ⑤。不做簽章證明 | ⑤ 只收 `referenceId`、`name`、`network`、`address`，帶 `owner` 或證明文件回 400（v0.12 §7.2），確認只能在 DQ 這邊做；機構常用多簽或合約錢包，簽訊息不一定可行。合規要收證明文件時，再加上傳 |
 | D4 | **地址規則** | `0x` 加 40 個十六進位字元；比對一律轉小寫，存原樣。網路固定用 `AEGIS_VAULT_NETWORK`。拒絕：同一投資人重複登記（不含已拒、已撤回）、其他投資人已登記、任何 `VaultWallets.address`（DQ 建的託管或發行方錢包）。每位投資人最多 5 個進行中或可用的地址 | mock 對託管錢包地址與同客戶重複回 `422 WHITELISTED_WALLET_INVALID`，DQ 先擋，不用佔一個 referenceId；同一地址給兩位投資人會讓登記冊分不清持有人 |
 | D5 | **⑤⑥ 怎麼送** | 一個 `BusinessIntent`（`type = EXTERNAL_ADDRESS`），照 M3 開戶的做法：先只有 ⑤（`sealed = false`）；⑤ `COMPLETED` 拿到 `whitelistedWalletId` 後，在同一個交易 `appendRequests` ⑥ 並 seal。referenceId：`dq-xa-<id>-a<attempt>-register`、`dq-xa-<id>-a<attempt>-whitelist`。結果由 `syncIntent` 從資料庫重算，webhook 與輪詢的先後不影響 | 沿用 M1 的佇列、重送、例外佇列；⑥ 的 `queueKey` 已是託管錢包，`409 WALLET_LOCKED_BY_PENDING_UPDATE` 是 retryable，M1 會用同一個 referenceId 重送 |
 | D6 | **狀態** | `PENDING_REVIEW` →（admin 退回）`REJECTED`／（投資人撤回）`WITHDRAWN`／（核准）`REGISTERING`（⑤）→ `WHITELISTING`（⑥）→ `ACTIVE`；⑤ 或 ⑥ 被 Aegis 拒絕、`KYT_FAILED`、例外被關閉 → `FAILED`（存原因給投資人看）；admin 停用 → `DISABLED` | 投資人要看到進度與被拒原因；`FAILED` 的地址要重新登記（新的一筆） |
 | D7 | **停用** | admin 可以把 `ACTIVE` 的地址改成 `DISABLED`（必填原因）：之後不能用它申請提領；已在進行的提領不受影響。Aegis 端的外部地址與提領白名單不變，要移除時請 Aegis 在後台處理 | 指南沒有刪除外部地址或移出提領白名單的 API |
-| D8 | **環境開關** | 新環境變數 `VAULT_EXTERNAL_ADDRESS_ENABLED`（main，預設 `false`）。關閉時 mutation 回錯誤、APP 不顯示入口（`Company` 加 `externalAddressEnabled` 欄位給前端判斷）。dev、stg 打開 | 正式環境 Conflux KYT 接上前，⑤ 和提領都回 `422 KYT_NOT_AVAILABLE_FOR_NETWORK`；不讓客戶在正式環境送出一定失敗的申請 |
-| D9 | **錯誤碼處理** | `KYT_FAILED`、`KYT_NOT_AVAILABLE_FOR_NETWORK`、`WHITELISTED_WALLET_INVALID` → 地址 `FAILED`，不進例外佇列（這些是地址本身的問題，重送沒用）；`502 KYT_UNAVAILABLE` → 至少隔 5 分鐘用同一個 referenceId 重送；⑥ 的 `422 WALLET_UNCHANGED` → 當成完成（地址已在白名單）；其他照 M1 | v0.12 §7.2、§11。M1 現在的退避從 5 秒開始，`KYT_UNAVAILABLE` 前幾次重送一定還是 502 |
-| D10 | **提領怎麼做（B）** | 新增 `LifecycleChangeKind.WITHDRAWAL`，沿用 M10 轉讓：投資人申請（bond、數量、`ACTIVE` 的外部地址、原因）→ admin（`MANAGE_LIFECYCLE`）核准 → 外部地址還不在該檔代幣的 allowlist 時，用發行方 client 送 ⑪ `SET_ALLOWLIST`（`{ whitelistedWalletId }`）→ ⑪ `COMPLETED` 後用投資人 client 送提領（`queueKey` 是代幣）。可提數量用 M10 的 `transferProblems`（扣掉凍結、進行中的轉讓與提領；剩下的持倉要是 0 或不低於最低持有量、數量符合遞增單位） | 指南 §7.3：提領要等 ⑪ `COMPLETED`，太早送回 422 並佔用 referenceId。提領和轉讓同一個錢包同時進行時，§7.6 的「先提領會鎖住數量」會讓後送的那筆失敗，所以同一個託管錢包一次只核准一筆轉出（轉讓或提領） |
-| D11 | **外部地址上的部位（B）** | `RegisterEntries` 加 `walletKind`（`CUSTODY` 預設、`EXTERNAL`），`walletId` 放 `whitelistedWalletId`；新分錄類型 `WITHDRAWAL`（託管 −、外部 +，同一筆提領的兩列）。對帳：`INVESTOR_EXTERNAL` 的持有人用 `ExternalAddresses` 對到投資人，跟登記冊比對。付息：照登記冊持倉，外部地址的部位算給同一位投資人。贖回：`BATCH_BURN` 的對象依 `walletKind` 送 `{ walletId }` 或 `{ whitelistedWalletId }`（§7.5）。投資人資格失效關 allowlist 時，外部地址一起關 | 現在對帳會讀到外部持有人，但登記冊沒有對應的分錄，會被當成不一致；贖回現在只送 `{ walletId }` |
+| D8 | **環境開關**（已確認） | **不加**環境變數。程式上線後 dev、stg、正式環境都開放；`KYT_NOT_AVAILABLE_FOR_NETWORK` 依 D9 處理 | 指南 v0.12 §13：正式環境的 Open API 要在 Conflux KYT 接上後才提供，不會有「有連線但沒有 KYT」的期間；少一個環境變數，部署也不用另外設定 |
+| D9 | **錯誤碼處理** | `KYT_FAILED`、`KYT_NOT_AVAILABLE_FOR_NETWORK`、`WHITELISTED_WALLET_INVALID` → 地址 `FAILED`，不進例外佇列（這些是地址本身或環境的問題，重送沒用），`failureCode`、`failureReason` 給投資人與 admin 看（`KYT_NOT_AVAILABLE_FOR_NETWORK` 顯示「此環境尚未開放外部地址」）；`502 KYT_UNAVAILABLE` → 至少隔 5 分鐘用同一個 referenceId 重送；⑥ 的 `422 WALLET_UNCHANGED` → 當成完成（地址已在白名單）；其他照 M1 | v0.12 §7.2、§11。M1 現在的退避從 5 秒開始，`KYT_UNAVAILABLE` 前幾次重送一定還是 502 |
+| D10 | **提領怎麼做（B）**（已確認：admin 核准） | 新增 `LifecycleChangeKind.WITHDRAWAL`，沿用 M10 轉讓：投資人申請（bond、數量、`ACTIVE` 的外部地址、原因）→ admin（`MANAGE_LIFECYCLE`）核准 → 外部地址還不在該檔代幣的 allowlist 時，用發行方 client 送 ⑪ `SET_ALLOWLIST`（`{ whitelistedWalletId }`）→ ⑪ `COMPLETED` 後用投資人 client 送提領（`queueKey` 是代幣）。可提數量用 M10 的 `transferProblems`（扣掉凍結、進行中的轉讓與提領；剩下的持倉要是 0 或不低於最低持有量、數量符合遞增單位） | 指南 §7.3：提領要等 ⑪ `COMPLETED`，太早送回 422 並佔用 referenceId。提領和轉讓同一個錢包同時進行時，§7.6 的「先提領會鎖住數量」會讓後送的那筆失敗，所以同一個託管錢包一次只核准一筆轉出（轉讓或提領） |
+| D11 | **外部地址上的部位（B）**（已確認） | `RegisterEntries` 加 `walletKind`（`CUSTODY` 預設、`EXTERNAL`），`walletId` 放 `whitelistedWalletId`；新分錄類型 `WITHDRAWAL`（託管 −、外部 +，同一筆提領的兩列）。對帳：`INVESTOR_EXTERNAL` 的持有人用 `ExternalAddresses` 對到投資人，跟登記冊比對。付息：照登記冊持倉，外部地址的部位算給同一位投資人。贖回：`BATCH_BURN` 的對象依 `walletKind` 送 `{ walletId }` 或 `{ whitelistedWalletId }`（§7.5）。投資人資格失效關 allowlist 時，外部地址一起關 | 現在對帳會讀到外部持有人，但登記冊沒有對應的分錄，會被當成不一致；贖回現在只送 `{ walletId }` |
 | D12 | **提領的 gas（B）** | 提領的 gas 由投資人託管錢包的 CFX 付（§7.1、§7.6），**由 Aegis 補**；DQ 收到 `DEPOSIT_DETECTED` 後自動申報（[入金申報](digiquick-bond-cmtat-deposit-declaration-dev-plan.md) D2），入帳後才能用。admin 核准視窗顯示託管錢包的 CFX `confirmedAmount`，`INSUFFICIENT_GAS_FEE` 進例外佇列 | 沒有入金申報，正式流程的提領一定 `INSUFFICIENT_GAS_FEE` |
 | D13 | **通知** | 新 `NotificationKind`：`EXTERNAL_ADDRESS_SUBMITTED`（admin）、`EXTERNAL_ADDRESS_ACTIVE`、`EXTERNAL_ADDRESS_REJECTED`（含 admin 退回與 `FAILED`，附原因）、`EXTERNAL_ADDRESS_DISABLED`（投資人）；B：`WITHDRAWAL_REQUESTED`（admin）、`WITHDRAWAL_REJECTED`、`WITHDRAWAL_FAILED`（投資人）、`WITHDRAWAL_COMPLETED`（投資人、發行方） | 照 M11 D1 的 outbox；`dedupeKey` `<事件>:<id>:<收件對象>` |
 | D14 | **admin 權限** | 外部地址：查看 `VIEW_INVESTORS`，審核與停用 `MANAGE_INVESTOR_KYC`；提領：查看 `VIEW_ASSETS`，核准與退回 `MANAGE_LIFECYCLE`；重送、關閉例外照舊 `SUBMIT_VAULT_REQUESTS`。不新增 `AdminAction` | 外部地址屬於投資人盡職調查，提領屬於 bond 存續，都有現成的權限項；不用改 enum 與補權限 |
@@ -140,7 +150,6 @@ B：migration `1789000015000-AddWithdrawals`
 | `externalAddresses(status, investorId)` | admin `VIEW_INVESTORS` | 待審與全部；附 ⑤⑥ 的請求（`VaultRequestView`，含 `review.aegisStage`） |
 | `reviewExternalAddress(id, action, note)` | admin `MANAGE_INVESTOR_KYC` | 退回必填原因 |
 | `disableExternalAddress(id, reason)` | admin `MANAGE_INVESTOR_KYC` | D7 |
-| `Company.externalAddressEnabled` | 投資人 | D8 |
 | B：`requestWithdrawal(assetId, externalAddressId, units, reason)` | 投資人 | D10 |
 | B：`cancelBondWithdrawal(id)` | 投資人 | 撤回還在 `PENDING_APPROVAL` 的提領（同 `withdrawBondTransfer`；不用 withdraw 命名，避免和「提領」混淆） |
 | B：既有 `approveLifecycleChange`、`rejectLifecycleChange` | admin `MANAGE_LIFECYCLE` | 支援 `WITHDRAWAL` |
@@ -177,7 +186,7 @@ B：migration `1789000015000-AddWithdrawals`
 3. **mockserver**：第 3.5 節。
 4. **admin、app**：`yarn codegen` 後做第 3.4 節的頁面。
 5. **每個 repo commit 前**：`yarn lint`，api 跑 `yarn build main`、`yarn build listener`，前端跑 `yarn build`；pre-commit 不可跳過。
-6. **commit／push／開 PR 只在使用者要求時做**：base `v2/develop`，說明互相連結；列出 migration `1789000014000-AddExternalAddresses`、新環境變數 `VAULT_EXTERNAL_ADDRESS_ENABLED`（main，預設 `false`，dev／stg 設 `true`）。
+6. **commit／push／開 PR 只在使用者要求時做**：base `v2/develop`，說明互相連結；列出 migration `1789000014000-AddExternalAddresses`；沒有新的環境變數（D8）。
 7. **不做**：合併 PR、推到 `develop`／`main`、打 tag、上正式環境。
 8. 開發紀錄寫成 `digiquick-bond-cmtat-external-address-dev-notes.md`。
 9. B 照同樣步驟，等 D1 的條件成立再開始。
@@ -187,7 +196,7 @@ B：migration `1789000015000-AddWithdrawals`
 | 層 | 內容 |
 | --- | --- |
 | 單元 | 地址格式與正規化；重複、他人地址、DQ 錢包地址；狀態推導（⑤⑥ 各種結果、重送後的請求）；referenceId；`KYT_UNAVAILABLE` 的重送間隔 |
-| 整合（Postgres + mockserver） | 登記 → 審核 → ⑤ → ⑥ → `ACTIVE`（經 webhook，也經輪詢）；admin 退回、投資人撤回；⑤ 被 Aegis 拒（`mock-reject`）→ `FAILED`；`KYT_FAILED`（地址結尾 `dead`）→ `FAILED` 不進例外佇列；`KYT_UNAVAILABLE`（結尾 `beef`）→ 5 分鐘後同 referenceId 重送；`KYT_NOT_AVAILABLE_FOR_NETWORK`（`MOCK_KYT_UNAVAILABLE_NETWORKS`）→ `FAILED`；⑥ `409 WALLET_LOCKED_BY_PENDING_UPDATE` → 重送後完成；⑥ `WALLET_UNCHANGED` → 完成；開關關閉時 mutation 被擋；權限；通知只寫一次 |
+| 整合（Postgres + mockserver） | 登記 → 審核 → ⑤ → ⑥ → `ACTIVE`（經 webhook，也經輪詢）；admin 退回、投資人撤回；⑤ 被 Aegis 拒（`mock-reject`）→ `FAILED`；`KYT_FAILED`（地址結尾 `dead`）→ `FAILED` 不進例外佇列；`KYT_UNAVAILABLE`（結尾 `beef`）→ 5 分鐘後同 referenceId 重送；`KYT_NOT_AVAILABLE_FOR_NETWORK`（`MOCK_KYT_UNAVAILABLE_NETWORKS`）→ `FAILED`；⑥ `409 WALLET_LOCKED_BY_PENDING_UPDATE` → 重送後完成；⑥ `WALLET_UNCHANGED` → 完成；`KYT_NOT_AVAILABLE_FOR_NETWORK` 的原因在 APP 與 admin 顯示；權限；通知只寫一次 |
 | 整合（B） | 提領：⑪ 後提領、已在 allowlist 時直接提領；數量檢查（凍結、進行中的轉讓）；完成後登記冊兩列分錄；對帳與 mock 的 `INVESTOR_EXTERNAL` 一致；外部地址部位的付息與 `BATCH_BURN`；`INSUFFICIENT_GAS_FEE` → 例外佇列 |
 | 回歸 | 完整 `yarn test`（含 M1–M11）、三個 repo 的 build |
 | 畫面 | headless Chrome：APP 登記與進度、admin 審核與停用；B 加提領 |
@@ -200,7 +209,7 @@ B：migration `1789000015000-AddWithdrawals`
 2. ~~正式環境投資人託管錢包的提領 gas 由誰補？~~ 已決定由 Aegis 補；申報入金的契約在 SPEC v0.10 §3.5.11（第 0 節）。要另外問：Aegis 怎麼知道哪個投資人託管錢包要補幣、補多少（例如 DQ 在核准提領時通知，或 Aegis 監控餘額）？
 3. ~~SPEC 請提供一份~~ 已提供 v0.10。仍要確認：⑤ 的 `name` 長度上限（SPEC §3.5.5 沒寫）、同一客戶重複登記同一地址時的回應（mock 是 `422 WHITELISTED_WALLET_INVALID`）。
 4. 已登記的外部地址，之後換成其他投資人登記同一地址時，Aegis 會不會擋？（D4 先在 DQ 擋）
-5. Conflux 主網 KYT 預計何時接上？（D8 的開關何時能在正式環境打開）
+5. Conflux 主網 KYT 預計何時接上？（決定正式環境何時能用外部地址與提領；D8 不加開關）
 6. 外部地址上的代幣被凍結或強制轉移時，webhook 的內容和託管錢包一樣嗎？（D11 的對帳與 M11 凍結通知）
 
 ## 7. 風險與注意
