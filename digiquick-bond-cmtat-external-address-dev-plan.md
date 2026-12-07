@@ -21,22 +21,32 @@
 
 使用者決定：
 
-1. **產品上不允許提領到投資人自己的地址。** 本文件的前提是讓投資人自行保管，所以 B 期（提領）取消。也視為不允許把代幣發行或轉讓到投資人的外部地址（下面第 2 點）。
+1. **產品上不允許提領到自己的地址，發行方與投資人都一樣。** 代幣只放在冷錢包的託管錢包，不讓任何客戶自行保管。也不把代幣發行或轉讓到任何外部地址。
 2. **gas 由 Aegis 補。**
 
-依 [SPEC v0.10](cold-wallet-open-api-SPEC-v0.10.md) 核對，外部地址只有三種用途，都不需要了，所以 A 期（登記外部地址）也取消：
+「不開發」的依據是上面的產品決定，**不是 SPEC**。[SPEC v0.10](cold-wallet-open-api-SPEC-v0.10.md) 仍把外部地址與提領列為正式範圍：
+
+- 登記外部地址（端點 9）、加入提領白名單（端點 7）、提領（端點 14）都**不限 kind**，發行方與投資人用同一隻 API。只要求 `owner = SELF`（§3.5.5、A18）。指南 §7.2 ⑤ 只寫「投資人自己的地址」，範圍比 SPEC 窄；本文件第 1–7 節照指南寫，D2 的「發行方的外部地址沒有業務需求」並不是 SPEC 的限制。
+- 提領的 token 可以屬於路徑 client 本身（§3.5.9），所以發行方也能把自己的代幣提領到自己的外部地址。
+
+SPEC 裡外部地址的用途，以及產品決定後的結論：
 
 | 用途 | SPEC | 結論 |
 | --- | --- | --- |
-| 提領的目的地 | §3.5.9 | 產品不允許 |
-| 發行方把代幣 mint、`BURN_AND_MINT` 到投資人的 SELF 外部地址 | A7、§4.10 | 一樣是讓投資人自行保管，視為不允許 |
+| 投資人提領到自己的地址 | §3.5.9 | 產品不允許 |
+| 發行方提領到自己的地址 | 端點 14、§3.5.9 | 產品不允許 |
+| 發行方把代幣 mint、`BURN_AND_MINT` 到投資人的 SELF 外部地址 | A7、§4.10 | 等於讓投資人自行保管，不允許 |
+| 以發行方自己的外部地址作為 CMTAT 對象（mint、burn、allowlist） | A7、§4.10 | 等於讓發行方自行保管，不允許 |
 | 申報入金的來源 | §3.5.11 | `whitelistedWalletId` 是選填；Aegis 補的 gas 來源不屬於客戶，不能登記成 SELF 外部地址（A18） |
+
+所以 A 期（登記外部地址）與 B 期（提領）都取消。
 
 影響：
 
-- **程式不用改。** M1 的 `createWhitelistedWallet`、`addToWalletWhitelist`、`withdrawal` 請求格式留著（只有測試在用）。M9 對帳本來就讀 `INVESTOR_EXTERNAL`，外部地址上如果出現持倉會被標成不一致，這正是要的結果。
-- **D12 的 gas 問題改由入金申報處理**：Aegis 補給發行方 admin、maker、custodian 錢包的 CFX 要由 DQ 代為申報才能用（SPEC §3.5.11）。另見 [入金申報開發流程](digiquick-bond-cmtat-deposit-declaration-dev-plan.md)。投資人託管錢包不需要 gas。
-- 如果日後產品改為允許自行保管，從第 1 節重新評估，並依當時的 SPEC 與指南更新。
+- **程式不用改。** M1 的 `createWhitelistedWallet`、`addToWalletWhitelist`、`withdrawal` 請求格式留著（只有測試在用）。M9 對帳會讀 `ISSUER_EXTERNAL`、`INVESTOR_EXTERNAL`，外部地址上如果出現持倉會被標成不一致，這正是要的結果。
+- **D12 的 gas 問題改由入金申報處理**：Aegis 補給發行方 admin、maker、custodian 錢包的 CFX 要由 DQ 代為申報才能用（SPEC §3.5.11），見[入金申報開發流程](digiquick-bond-cmtat-deposit-declaration-dev-plan.md)。投資人託管錢包不需要 gas。
+- **要跟 Aegis 對齊驗收範圍**：SPEC Step 2 驗收 6（SELF 白名單）、Step 4 驗收 3（「B 提領至 SELF 地址」）是 Aegis 自己的驗收；但 **Step 5 驗收 3 要 DQ 以自己的憑證跑到「SELF 提領及到期贖回」**。DQ 產品不做這個功能，要請 Aegis 把 SELF 提領從 DQ 的驗收拿掉，或同意由測試腳本直接打 API 驗證、不進 DQ 產品（`e2e/vault-full-flow` 目前沒有提領）。已列入[入金申報開發流程](digiquick-bond-cmtat-deposit-declaration-dev-plan.md)第 6 節。
+- 如果日後產品改為允許自行保管，從第 1 節重新評估，並依當時的 SPEC 與指南更新（D2 要改成發行方與投資人都可以登記）。
 
 ---
 

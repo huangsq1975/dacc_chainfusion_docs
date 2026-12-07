@@ -2,7 +2,7 @@
 
 - 日期：2026-12-07
 - 依據：[冷錢包 Open API 規格 v0.10](cold-wallet-open-api-SPEC-v0.10.md) §3.4.1、§3.5 端點 20–21、§3.5.11、§3.7.2、§3.8、§4.6、§4.13、§5 E-54～E-58、§6 Step 3；[串接指南 v0.12](digiquick-integration-guide-v0.12.md) §1.4、§7.1；M1、M3、M9、M11 開發紀錄
-- 決定（使用者，2026-12-07）：**gas 由 Aegis 補**；**產品不允許提領到投資人自己的地址**（外部地址與提領的計畫因此不開發，見[外部地址開發流程](digiquick-bond-cmtat-external-address-dev-plan.md)第 0 節）
+- 決定（使用者，2026-12-07）：**gas 由 Aegis 補**；**產品不允許提領到自己的地址，發行方與投資人都一樣**（外部地址與提領的計畫因此不開發，見[外部地址開發流程](digiquick-bond-cmtat-external-address-dev-plan.md)第 0 節）
 - 流程：[DigiQuick 開發流程](digiquick-development-workflow.md)（第 6 節 AI 規則）
 - Repo：`digiquick-api`、`digiquick-admin`、`mockserver`（`digiquick-app` 不用改）
 - 基準：`origin/v2/develop`（api `8cda0e9`、admin `2aa2129`）；mockserver `origin/main` `99a4c01`
@@ -14,7 +14,7 @@ DQ 用 API 建的冷錢包客戶（`API_ONLY`）沒有能登入冷錢包申報�
 
 發行方的 admin、maker、custodian 錢包要付部署、角色授權、allowlist、mint、burn 的 gas。DQ 不申報，Aegis 補的 CFX 就不能用，Step 4 的 CMTAT 操作都會 `INSUFFICIENT_GAS_FEE`。所以**這個功能要在 Step 4 聯測前完成**。
 
-投資人託管錢包不需要 gas：產品不允許提領，投資人沒有自己簽的交易；mint、burn、轉讓都由發行方 maker 簽。
+投資人託管錢包不需要 gas：產品不允許提領（發行方與投資人都不行），投資人沒有自己簽的交易；mint、burn、轉讓都由發行方 maker 簽。
 
 DQ 現在收到 `DEPOSIT_DETECTED` 時只存進 `VaultCallbacks`：事件沒有 `request`，`VaultWebhookService` 交給 M9 的 `recordOperationEvent`，它看到沒有 `requestId` 就略過。不會出錯，但沒有人處理。mockserver 也還沒有入金。
 
@@ -167,6 +167,7 @@ DQ 現在收到 `DEPOSIT_DETECTED` 時只存進 `VaultCallbacks`：事件沒有 
 3. Aegis 補 gas 的來源地址固定嗎？固定的話 DQ 可以只自動申報來自這些地址的 CFX，其他的 CFX 也交給 admin 判斷，比 D2 更保守。
 4. Supervisor 審核 gas 申報要多久？Step 4 聯測前要預留多少時間讓 admin、maker、custodian 錢包的 CFX 入帳？
 5. 低水位門檻（SPEC D6）由誰監控？如果是 Aegis 監控，D5 的通知只當成 DQ 這邊的提醒。
+6. **Step 5 驗收範圍**：SPEC Step 5 驗收 3 要 DQ 以自己的憑證跑到「SELF 提領及到期贖回」，但 DQ 產品不允許發行方與投資人提領到自己的地址。請 Aegis 把 SELF 提領從 DQ 的驗收拿掉，或同意由測試腳本直接打 API 驗證、不進 DQ 產品。
 
 ## 7. 風險與注意
 
