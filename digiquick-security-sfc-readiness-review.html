@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick 安全審查與 SFC 牌照準備差距分析</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --bad: #cf222e; --bad-bg: #ffebe9;
+    --mid: #bc4c00; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --bad: #f85149; --bad-bg: #2d1214;
+      --mid: #db6d28; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  .sev { font-weight: 700; white-space: nowrap; }
+  .s-h { color: var(--bad); } .s-m { color: var(--mid); } .s-l { color: var(--warn); } .s-ok { color: var(--ok); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; background: var(--soft); }
+  .tile .k { color: var(--muted); font-size: 12.5px; }
+  .tile .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .verdict { border-left: 4px solid var(--bad); background: var(--bad-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .finding { border: 1px solid var(--line); border-radius: 8px; padding: 4px 16px 10px; margin: 14px 0; }
+  .finding h3 { margin-top: 12px; }
+  .finding dl { display: grid; grid-template-columns: 7em 1fr; gap: 4px 12px; margin: 6px 0; font-size: 14px; }
+  .finding dt { color: var(--muted); }
+  .finding dd { margin: 0; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick 安全審查與 SFC 牌照準備差距分析</h1>
+<p class="meta">審查日期 2026-12-08 · 範圍：digiquick-api <code>7833dae</code>、digiquick-app <code>b96d00c</code>、digiquick-admin <code>bc72088</code>（皆為 <code>origin/v2/develop</code>）· 方法：人工程式碼審查＋依賴套件漏洞掃描（<code>yarn audit</code>）</p>
+
+<div class="verdict"><strong>結論：目前尚未達到香港持牌中介人的安全基準。</strong>架構上有不少做得好的地方（argon2id 密碼雜湊、httpOnly cookie、DigiQuick 不持有鏈上私鑰、冷錢包請求簽章與冪等、webhook HMAC、只能新增的持有人名冊），但有幾項是 SFC 明文要求、申請前必須補上的缺口：<strong>登入沒有雙重認證（2FA）</strong>、<strong>CORS 允許任何網站帶 cookie 呼叫 API</strong>、<strong>沒有登入暴力破解防護</strong>、<strong>執行環境與框架多已停止支援（Node 16、Next.js 12、Apollo Server 3）且有大量已知漏洞</strong>、<strong>沒有獨立的安全稽核日誌，多數影響冷錢包的操作只需一位 admin 核准</strong>。程式碼以外，牌照申請還需要人員、財務資源、合規制度、外判與託管盡職審查、智能合約審計、滲透測試與營運持續計劃等文件與流程，見第 5、6 節。</div>
+
+<div class="tiles">
+  <div class="tile"><div class="k">高風險</div><div class="v s-h">6</div></div>
+  <div class="tile"><div class="k">中風險</div><div class="v s-m">8</div></div>
+  <div class="tile"><div class="k">低風險</div><div class="v s-l">3</div></div>
+  <div class="tile"><div class="k">已做得好的控制</div><div class="v s-ok">12</div></div>
+  <div class="tile"><div class="k">依賴漏洞（嚴重／高，三個 repo 合計）</div><div class="v">72 / 273</div></div>
+</div>
+
+<div class="note"><strong>限制與聲明。</strong>本報告只審查三個 repo 的程式碼與建置設定，<strong>沒有</strong>審查雲端基礎設施（GCP 專案、Ingress／WAF、資料庫與磁碟加密、網路隔離、備份、監控）、Aegis 冷錢包本身、營運流程與人員。基礎設施層可能已補上部分控制（例如 Ingress 加安全標頭或限流），需另外確認。第 5 節的法規整理根據 SFC 公開文件與律師事務所評述，<strong>不是法律意見</strong>；牌照類別與具體義務須由法律顧問及合規顧問確認，並依 SFC 通函事先與 SFC 討論業務計劃。</div>
+
+<h2>1. 評估基準</h2>
+<div class="table-wrap"><table>
+  <tr><th>基準</th><th>與 DigiQuick 的關係</th></tr>
+  <tr><td>SFC《Guidelines for Reducing and Mitigating Hacking Risks Associated with Internet Trading》（2017-10，20 項基本要求）</td><td>持牌或註冊人士經營網上交易須遵守，其中客戶登入必須用雙重認證（2018-04-27 生效）；SFC FAQ 指出兩組密碼只算單一因素</td></tr>
+  <tr><td>SFC〈Circular on intermediaries engaging in tokenised securities-related activities〉（2023-11-02，23EC52）</td><td>代幣化證券視為「傳統證券加上代幣化外殼」，同樣業務、同樣風險、同樣規則；要求管理所有權與技術風險、選擇合適的託管安排、必要時確保智能合約已審計、向客戶披露轉讓限制與 DLT 事件的營運持續安排，並事先與 SFC 討論業務計劃</td></tr>
+  <tr><td>SFC 使用外部電子數據儲存（EDSP）通函（2019-10-31）及其 FAQ</td><td>若監管紀錄只存在雲端（DigiQuick 部署在 GCP），須符合資料中心位置、承諾書、存取控制等要求</td></tr>
+  <tr><td>《操守準則》、《管理、監督及內部監控指引》、SFC 打擊洗錢指引、《個人資料（私隱）條例》</td><td>一般持牌法團的治理、內部監控、客戶盡職審查、紀錄保存與資料保護要求</td></tr>
+  <tr><td>OWASP ASVS／Top 10 等業界通用做法</td><td>用於判斷程式碼層面的控制是否足夠</td></tr>
+</table></div>
+
+<h2>2. 已做得好的控制</h2>
+<div class="table-wrap"><table>
+  <tr><th>控制</th><th>位置</th></tr>
+  <tr><td>密碼以 argon2id 雜湊</td><td><code>core/account/services/argon2.ts</code></td></tr>
+  <tr><td>JWT 放在 httpOnly cookie，正式環境加 <code>secure</code>；前端沒有用 localStorage 存 token</td><td><code>apps/main/src/global-providers.ts:66</code></td></tr>
+  <tr><td>權限或帳號狀態改變時，以 <code>sessionVersion</code> 讓所有 session 立即重新簽發或失效</td><td><code>core/account/repositories/account.repo.ts:33</code>、<code>token-manager.ts</code></td></tr>
+  <tr><td>以 AdminAction 為單位的後台角色權限（RBAC）；首次登入強制改密碼</td><td><code>common/graphql/auth.ts</code></td></tr>
+  <tr><td>檔案下載逐一檢查權限，不符一律回 404；檔名限英數字防止路徑穿越；<code>nosniff</code>、<code>no-store</code></td><td><code>core/asset/controllers/file-download.controller.ts</code></td></tr>
+  <tr><td>DigiQuick 不持有任何鏈上私鑰；冷錢包請求以 RSA-PSS 簽章、<code>referenceId</code> 冪等</td><td><code>core/vault/services/vault-signer.ts</code></td></tr>
+  <tr><td>Webhook 以原始內容做 HMAC 並用 timing-safe 比對，以 <code>seq</code> 防止舊事件覆蓋新狀態</td><td><code>core/vault/controllers/vault-webhook.controller.ts</code>、<code>vault-policy.ts</code></td></tr>
+  <tr><td>持有人名冊、快照為資料庫觸發器保護的只能新增表；三方對帳（名冊、冷錢包、鏈上）</td><td><code>database/migrations/1789000010000-AddBondRegister.ts</code></td></tr>
+  <tr><td>債券審核需兩位不同 admin 核准</td><td><code>core/asset/services/review-asset-service.ts</code></td></tr>
+  <tr><td>正式環境關閉 GraphQL introspection 與 playground；內部錯誤不外洩細節</td><td><code>apps/main/src/configs/apollo.ts</code>、<code>common/graphql/format-error.ts</code></td></tr>
+  <tr><td>WebSocket 訂閱檢查 Origin（非開發環境只接受客戶網站）</td><td><code>apps/main/src/configs/subscriptions.ts</code></td></tr>
+  <tr><td>CI 以 Workload Identity Federation 推送映像檔，不用長期金鑰；前端 repo 只提交公開設定</td><td><code>.github/workflows/ci.yml</code></td></tr>
+</table></div>
+
+<h2>3. 發現（依風險排序）</h2>
+
+<div class="finding">
+<h3><span class="sev s-h">高 H1</span> 客戶與後台登入都沒有雙重認證</h3>
+<dl>
+  <dt>位置</dt><dd><code>core/account/services/sign-in-service.ts:14</code>、<code>mutation.sign-in-customer.ts</code>、<code>mutation.sign-in-admin.ts</code></dd>
+  <dt>現況</dt><dd>只驗證 email＋密碼就簽發 session；程式碼中沒有 TOTP、WebAuthn、OTP 等任何第二因素。</dd>
+  <dt>影響</dt><dd>直接不符 SFC 網上交易指引的 2FA 要求。後台帳號可核准配售、轉讓、贖回 burn、外部地址白名單等會驅動冷錢包的操作，密碼外洩即可操作客戶資產。</dd>
+  <dt>建議</dt><dd>客戶與 admin 一律強制 2FA（admin 建議用 WebAuthn／硬體金鑰）；對高風險操作（核准轉讓、外部地址、贖回、權限變更）要求重新驗證（step-up）。加上登入通知與新裝置提醒。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-h">高 H2</span> CORS 允許任何網站帶 cookie 呼叫 API，且沒有 CSRF 防護</h3>
+<dl>
+  <dt>位置</dt><dd><code>apps/main/src/configs/cors-options.ts</code>（<code>origin</code> 對任何來源回 true 且 <code>credentials: true</code>）、<code>main.ts:32</code>、<code>apollo.ts:18</code>（註解掉的正式環境判斷）、<code>global-providers.ts:66</code>（cookie 沒有 <code>SameSite</code>）</dd>
+  <dt>現況</dt><dd>名稱是 <code>devCorsOptions</code>，但正式環境也套用。Apollo Server 3 的 <code>csrfPrevention</code> 沒有開啟。目前主要靠瀏覽器預設的 SameSite=Lax 與第三方 cookie 限制擋住跨站請求。</dd>
+  <dt>影響</dt><dd>同網域下任何子網域被攻陷、或使用者用不套用預設 Lax 的瀏覽器時，惡意網頁可以以使用者身分呼叫 GraphQL 並讀取回應（包括個人資料與持倉），也能送出 mutation。</dd>
+  <dt>建議</dt><dd>前端透過 Next.js rewrite 與 API 同源，正式環境不需要 CORS：改為白名單或直接關閉；cookie 加 <code>SameSite=Strict</code>（至少 Lax）並使用 <code>__Host-</code> 前綴；升級 Apollo 後開啟 CSRF 防護。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-h">高 H3</span> 沒有登入暴力破解防護，且可列舉帳號</h3>
+<dl>
+  <dt>位置</dt><dd><code>sign-in-service.ts:14</code>、<code>mutation.send-reset-password.email.ts:55</code></dd>
+  <dt>現況</dt><dd>應用程式內沒有任何限流（只有呼叫 Aegis 的限流器），登入失敗沒有計數、鎖定或延遲；重設密碼對不存在的 email 回 <code>AccountNotFoundError</code>，可確認哪些 email 是客戶或 admin。</dd>
+  <dt>影響</dt><dd>可對 admin 帳號做密碼猜測或撞庫；配合 H1 沒有 2FA，風險更高。</dd>
+  <dt>建議</dt><dd>依帳號與來源 IP 限流並在多次失敗後暫時鎖定、通知使用者；重設密碼一律回相同訊息；保留失敗登入紀錄供監控（見 H6）。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-h">高 H4</span> 執行環境與主要框架已停止支援，依賴套件有大量已知漏洞</h3>
+<dl>
+  <dt>位置</dt><dd><code>main.Dockerfile</code>（<code>FROM node:16</code>）、<code>.github/workflows/ci.yml</code>（<code>node-version: '16'</code>）、<code>package.json</code></dd>
+  <dt>現況</dt><dd>Node.js 16 已於 2023-09 停止支援；API 用 NestJS 8、Apollo Server 3.6.1、TypeORM 0.2.41、graphql 15；兩個前端用 Next.js 12.3.7。<code>yarn audit</code>（只算正式依賴）：
+    <table>
+      <tr><th>repo</th><th>嚴重</th><th>高</th><th>中</th><th>低</th><th>舉例</th></tr>
+      <tr><td>digiquick-api</td><td>18</td><td>174</td><td>142</td><td>91</td><td>typeorm（SQL injection）、class-validator、jsonwebtoken／jws、multer、axios、ws、body-parser、path-to-regexp</td></tr>
+      <tr><td>digiquick-app</td><td>2</td><td>21</td><td>33</td><td>4</td><td>next（多項，含授權繞過）、axios、lodash</td></tr>
+      <tr><td>digiquick-admin</td><td>52</td><td>78</td><td>77</td><td>61</td><td>next、elliptic、secp256k1、sha.js、pbkdf2、@babel/traverse</td></tr>
+    </table>
+    數字是 yarn 依依賴路徑計算的通報數，同一套件會重複計算；每一項是否實際可被利用需逐項判斷（例如 Next.js 圖片最佳化的漏洞在 <code>images.unoptimized</code> 下影響較小）。</dd>
+  <dt>影響</dt><dd>停止支援的執行環境不再有安全修補，監管檢查與滲透測試一定會指出。</dd>
+  <dt>建議</dt><dd>升級到受支援的 Node LTS、NestJS、Apollo Server、TypeORM、Next.js；CI 加入依賴漏洞掃描並對嚴重／高風險擋下合併；建立定期修補流程與 SBOM。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-h">高 H5</span> 驅動冷錢包的操作多數只需一位 admin，缺少「四眼原則」</h3>
+<dl>
+  <dt>位置</dt><dd><code>approveAllocation</code>、<code>approveLifecycleChange</code>（轉讓、條款變更）、<code>sendRedemptionBurn</code>、<code>reviewExternalAddress</code>、<code>declareVaultDeposit</code>、<code>recordCouponPayment</code>、<code>createPermission</code>／<code>updatePermission</code>（<code>api.graphql</code>）</dd>
+  <dt>現況</dt><dd>只有債券審核要求兩位不同 admin；配售後的 mint、轉讓、贖回 burn、把外部地址加入提領白名單、權限變更都由一位 admin 決定。</dd>
+  <dt>影響</dt><dd>單一帳號被盜或內部人員濫用，就能把代幣轉到錯誤的持有人，或（B 期提領上線後）把資產提領到自己登記的地址。</dd>
+  <dt>建議</dt><dd>對會改變持有人、發出或銷毀代幣、改變白名單、改變權限的操作改成「一人發起、另一人核准」，並禁止自己核准自己；Aegis 端的人工審核可作為第三道防線，但不能取代 DigiQuick 的內部控制。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-h">高 H6</span> 沒有獨立、防竄改的安全稽核日誌</h3>
+<dl>
+  <dt>位置</dt><dd><code>database/entities</code>（沒有通用的 audit log 表）；日誌只寫到 console</dd>
+  <dt>現況</dt><dd>業務紀錄（審核、核准、名冊）有記錄操作的 admin，但登入成功／失敗、登出、改密碼、權限變更、檔案下載、查看客戶資料等安全事件沒有集中記錄，也沒有告警。</dd>
+  <dt>影響</dt><dd>無法偵測異常存取，事故發生後無法追查；不符 SFC 對網上交易系統監察與紀錄保存的期望。</dd>
+  <dt>建議</dt><dd>建立只能新增的安全事件日誌（誰、何時、從哪裡、做了什麼、結果），送到集中式日誌／SIEM，設定告警（例如 admin 異地登入、短時間大量失敗、權限變更），保存年限依《證券及期貨（備存紀錄）規則》與內部政策。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M1</span> 登出、改密碼、重設密碼都不會讓既有 session 失效</h3>
+<dl>
+  <dt>位置</dt><dd><code>mutation.sign-out.ts:12</code>（只清 cookie）、<code>password-change-service.ts</code>、<code>password-reset-service.ts</code>（都沒有呼叫 <code>bumpSessionVersions</code>）</dd>
+  <dt>影響</dt><dd>被盜的 token 在使用者登出或改密碼後仍可使用；token 每次活動都會續期，沒有絕對有效期限。</dd>
+  <dt>建議</dt><dd>登出、改密碼、重設密碼時遞增 <code>sessionVersion</code>；加上 session 絕對上限（例如 admin 8 小時）與閒置逾時。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M2</span> 密碼政策過弱</h3>
+<dl>
+  <dt>位置</dt><dd><code>core/company/resolvers/mutation.sign-up.ts:115</code>、<code>mutation.change-password.ts</code>、<code>mutation.reset-password.ts</code>（只有 <code>@Length(8)</code>）</dd>
+  <dt>建議</dt><dd>提高最短長度（admin 至少 12），檢查常見或已外洩的密碼，禁止重複使用最近的密碼；admin 定期檢視帳號。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M3</span> 檔案上傳沒有大小、類型限制與病毒掃描；文件以明文存放</h3>
+<dl>
+  <dt>位置</dt><dd><code>core/file-upload/controllers/file-upload.controller.ts:161</code>、<code>:188</code>（程式碼內留有 <code>TODO: file mime type</code>）；<code>common/providers/local-disk.ts</code></dd>
+  <dt>現況</dt><dd>任何登入使用者都能上傳任意大小、任意類型的檔案；<code>ENCRYPTED</code> 只是文件可見度的標籤，檔案本身沒有應用層加密；<code>/ipfs/upload</code> 會把檔案永久公開到 IPFS。</dd>
+  <dt>建議</dt><dd>設定大小上限與允許的類型（以內容判斷，不只看副檔名），加入病毒掃描；KYC 等敏感文件以 KMS 管理的金鑰加密後存放；限制 IPFS 上傳只用於確定公開的內容，避免個人資料上鏈或上 IPFS。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M4</span> 沒有 HTTP 安全標頭</h3>
+<dl>
+  <dt>位置</dt><dd>API 沒有 helmet 或同類中介層；<code>digiquick-app/next.config.js</code>、<code>digiquick-admin/next.config.js</code> 沒有 <code>headers()</code></dd>
+  <dt>建議</dt><dd>加上 HSTS、Content-Security-Policy、<code>X-Frame-Options</code>／<code>frame-ancestors</code>（防點擊劫持）、Referrer-Policy、Permissions-Policy；若在 Ingress 統一加，需在文件中寫明並納入測試。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M5</span> GraphQL 沒有查詢深度、複雜度與速率限制</h3>
+<dl>
+  <dt>位置</dt><dd><code>apps/main/src/configs/apollo.ts</code></dd>
+  <dt>建議</dt><dd>加入深度與複雜度上限、批次查詢上限與每個使用者的速率限制，避免資源耗盡與資料大量擷取。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M6</span> 建置與交付流程缺少安全關卡；容器以 root 執行</h3>
+<dl>
+  <dt>位置</dt><dd><code>.github/workflows/ci.yml</code>（只建置映像檔，不跑測試、lint、SAST、依賴與密鑰掃描）、<code>main.Dockerfile</code>（完整 <code>node:16</code> 映像、沒有 <code>USER</code>）</dd>
+  <dt>建議</dt><dd>CI 跑單元與整合測試、SAST、依賴掃描、密鑰掃描、映像檔掃描；用精簡基底映像並以非 root 使用者執行；保護分支要求審查（目前流程文件已規定人工合併與發布，應以 GitHub 設定強制）。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M7</span> 冷錢包 Open API 的簽章私鑰以環境變數載入</h3>
+<dl>
+  <dt>位置</dt><dd><code>apps/main/src/envs.ts:119</code>、<code>apps/listener/src/envs.ts:88</code>（<code>AEGIS_VAULT_PRIVATE_KEY_PEM</code>，部署時來自 Secrets Manager）</dd>
+  <dt>影響</dt><dd>這把金鑰可代表 DigiQuick 向 Aegis 發出所有營運請求（部署、mint、burn、白名單）。容器被入侵或環境變數外洩即可冒用。</dd>
+  <dt>建議</dt><dd>改用雲端 KMS／HSM 簽章（私鑰不離開 HSM）；訂定輪換週期與撤銷流程；與 Aegis 約定 IP 白名單與每日額度等額外控制。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-m">中 M8</span> 客戶盡職審查與打擊洗錢功能不足</h3>
+<dl>
+  <dt>位置</dt><dd><code>database/entities/kyc-record.ts</code>（只記錄通過與否和審核人）；KYT 依賴 Aegis（<code>core/vault-deposit/models/vault-deposit.ts:72</code>）</dd>
+  <dt>現況</dt><dd>系統內沒有制裁名單、政治人物（PEP）與負面新聞篩查，沒有客戶風險評級與定期覆核，沒有可疑交易上報流程；Conflux 上 Aegis 回 <code>KYT_NOT_AVAILABLE_FOR_NETWORK</code>。投資人資格有到期日（<code>validUntil</code>），這點是好的。</dd>
+  <dt>建議</dt><dd>接入篩查服務並保存證據，建立風險評級、定期覆核與持續監察；鏈上入金與外部地址做 KYT；建立向聯合財富情報組（JFIU）提交可疑交易報告的流程。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-l">低 L1</span> 部分 SQL 以字串拼接</h3>
+<dl>
+  <dt>位置</dt><dd><code>core/asset/repositories/asset-query.repo.ts:147</code>、<code>:161</code>、<code>:184</code></dd>
+  <dt>說明</dt><dd>拼接的是程式內部常數，目前不可被注入；但應改為參數化查詢，避免日後有人傳入使用者輸入。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-l">低 L2</span> 測試用私鑰提交在 repo</h3>
+<dl>
+  <dt>位置</dt><dd>commit <code>93b532d</code> 的 <code>*.spec.ts</code></dd>
+  <dt>說明</dt><dd>看起來是單元測試專用的金鑰，應確認沒有在任何環境註冊給 Aegis；加入密鑰掃描並在測試中執行時產生金鑰，避免掃描誤報與誤用。</dd>
+</dl>
+</div>
+
+<div class="finding">
+<h3><span class="sev s-l">低 L3</span> 註冊流程可列舉公司編號與 email</h3>
+<dl>
+  <dt>位置</dt><dd><code>core/company/resolvers/mutation.sign-up.ts</code>（<code>CompanyIdAlreadyExistsError</code> 等）</dd>
+  <dt>建議</dt><dd>與 H3 一起處理：加限流，必要時改為不透露是否已存在的訊息。</dd>
+</dl>
+</div>
+
+<h2>4. 程式碼以外、本次無法確認的項目</h2>
+<p>以下控制在監管檢查中一定會被問到，但不在 repo 內，需由營運與基礎設施團隊提供證據：</p>
+<ul>
+  <li>資料庫、磁碟與備份是否加密，金鑰由誰管理；備份是否定期還原測試。</li>
+  <li>網路隔離、WAF／DDoS 防護、Ingress 是否強制 HTTPS 與加上安全標頭。</li>
+  <li>生產環境的存取控制：誰能登入資料庫與 Kubernetes，是否有特權存取管理與存取紀錄。</li>
+  <li>集中式日誌與監控、告警、值班與事故應變流程。</li>
+  <li>本地磁碟（<code>LOCAL_DISK_DIR_PATH</code>）上的客戶文件是否在持久、加密且有備份的儲存區。</li>
+  <li>資料存放地點：GCP 區域是否在香港，是否需依 EDSP 通函取得承諾書。</li>
+</ul>
+
+<h2>5. 申請 SFC 牌照還需要完善的部分</h2>
+<div class="note">牌照類別取決於 DigiQuick 實際提供的服務。按現在的設計（替發行方安排代幣化債券的募集與配售、處理投資人之間的轉讓），一般會涉及第 1 類受規管活動（證券交易）；若日後提供撮合二級交易，可能涉及第 7 類（提供自動化交易服務）；若提供投資意見，涉及第 4 類。另外，DigiQuick 協助客戶託管錢包申報 CFX（gas）入金，是否觸及虛擬資產相關的監管安排（包括 SFC 規劃中的虛擬資產託管與交易發牌制度），需法律顧問確認。依 SFC 代幣化證券通函，開展相關業務前應先與 SFC 討論業務計劃。</div>
+
+<div class="table-wrap"><table>
+  <tr><th>範疇</th><th>需要完善的事項</th><th>現況</th></tr>
+  <tr><td>牌照與業務定位</td><td>確定受規管活動類別與業務範圍；準備業務計劃書，事先與 SFC 討論；確認發行方、投資人、Aegis 與 DigiQuick 各自的法律角色</td><td>未見相關文件</td></tr>
+  <tr><td>人員</td><td>至少兩名負責人員（其中至少一名為執行董事）；核心職能主管（包括資訊科技、合規、打擊洗錢）；人員的勝任能力與持續培訓</td><td>不在 repo 範圍</td></tr>
+  <tr><td>財務資源</td><td>符合《證券及期貨（財政資源）規則》的最低繳足股本與速動資金，並能定期申報；金額視受規管活動及是否持有客戶資產而定</td><td>不在 repo 範圍</td></tr>
+  <tr><td>網絡安全（技術）</td><td>第 3 節的高風險項目全部修正，特別是 2FA（SFC 明文要求）；獨立滲透測試與安全評估；漏洞管理與修補時限；安全事故應變並按要求通知 SFC</td><td>未達標，見第 3 節</td></tr>
+  <tr><td>代幣化證券的特有風險</td><td>智能合約審計（取得涵蓋實際部署的 CMTAT 版本與設定的審計報告，若依賴第三方審計須能說明合理性）；鏈分叉、鏈中斷、合約暫停或停用時的處理程序；結算最終性的界定（以名冊或鏈上為準）；向客戶披露轉讓限制、審計情況與 DLT 事件的營運持續安排</td><td>已有三方對帳、暫停與強制轉讓機制；缺審計報告、披露文件與事件處理程序</td></tr>
+  <tr><td>託管</td><td>對 Aegis 做盡職審查（監管身分、保險、審計報告如 SOC 2／ISAE 3402、資產隔離、破產隔離）；簽訂服務協議與服務水平；釐清客戶資產規則下的責任；冷錢包的金鑰管理與人工審核流程納入內部監控</td><td>技術串接完成；合約與盡職審查文件未見</td></tr>
+  <tr><td>外判與雲端</td><td>外判政策與服務供應商盡職審查（GCP、Aegis、Mailgun、Pinata、Google Drive、CoinMarketCap）；EDSP 通函要求（資料中心位置、承諾書、存取與退出策略）</td><td>不在 repo 範圍</td></tr>
+  <tr><td>打擊洗錢</td><td>機構風險評估、客戶盡職審查與風險評級、制裁與 PEP 篩查、持續監察、可疑交易報告、紀錄保存</td><td>只有人工 KYC 通過與否，見 M8</td></tr>
+  <tr><td>客戶關係與操守</td><td>專業投資者評估與文件（系統已有資格到期日）；客戶協議；風險披露；成交單據與結單（依相關規則向客戶發出）；利益衝突管理；投訴處理</td><td>系統有通知，未見正式成交單據與結單功能</td></tr>
+  <tr><td>治理與內部監控</td><td>依《管理、監督及內部監控指引》建立政策與程序；職責分工與四眼原則（見 H5）；合規監察與內部審計；變更管理與上線審批</td><td>開發流程有人工合併與發布；業務操作缺四眼原則</td></tr>
+  <tr><td>營運持續與災難復原</td><td>營運持續計劃、RTO／RPO、定期演練；Aegis 或鏈不可用時的應變</td><td>未見相關文件</td></tr>
+  <tr><td>紀錄保存與資料保護</td><td>依《證券及期貨（備存紀錄）規則》保存交易與客戶紀錄；符合《個人資料（私隱）條例》（收集聲明、保存期限、存取與更正、資料外洩應變）</td><td>名冊與業務紀錄完整；缺安全稽核日誌與保存政策</td></tr>
+</table></div>
+
+<h2>6. 建議的修正順序</h2>
+<div class="table-wrap"><table>
+  <tr><th>階段</th><th>工作</th><th>對應項目</th></tr>
+  <tr><td>第一階段（遞交申請前必須完成）</td><td>客戶與 admin 強制 2FA；收緊 CORS、cookie 加 SameSite；登入限流與鎖定；登出與改密碼讓 session 失效；安全稽核日誌與告警；高風險操作四眼原則</td><td>H1、H2、H3、H5、H6、M1</td></tr>
+  <tr><td>第二階段（上線前）</td><td>升級 Node.js、NestJS、Apollo、TypeORM、Next.js 並清除嚴重／高風險漏洞；檔案上傳限制、病毒掃描與加密；安全標頭；GraphQL 限制；CI 安全關卡與非 root 容器；冷錢包簽章金鑰改用 KMS／HSM；密碼政策</td><td>H4、M2–M7</td></tr>
+  <tr><td>第三階段（與牌照文件同步）</td><td>獨立滲透測試與修正；智能合約審計報告；Aegis 與雲端供應商盡職審查；打擊洗錢系統與篩查；成交單據與結單；營運持續與事故應變演練；紀錄保存與私隱政策</td><td>M8、第 5 節</td></tr>
+</table></div>
+
+<h2>資料來源</h2>
+<ul>
+  <li><a href="https://www.sfc.hk/en/Rules-and-standards/Codes-and-guidelines/Guidelines/Guidelines-for-Reducing-and-Mitigating-Hacking-Risks-Associated-with-Internet-Trading">SFC：Guidelines for Reducing and Mitigating Hacking Risks Associated with Internet Trading</a></li>
+  <li><a href="https://www.sfc.hk/en/faqs/intermediaries/supervision/Cybersecurity/Cybersecurity">SFC：Cybersecurity FAQ</a>（兩組密碼只算單一因素）</li>
+  <li><a href="https://www.info.gov.hk/gia/general/201710/27/P2017102700674.htm">政府新聞公報 2017-10-27：SFC 與 HKMA 處理網上交易的黑客入侵風險</a></li>
+  <li><a href="https://apps.sfc.hk/edistributionWeb/api/circular/list-content%3FrefNo%3D23EC52%26lang%3DEN">SFC 通函 23EC52：Circular on intermediaries engaging in tokenised securities-related activities（2023-11-02）</a></li>
+  <li><a href="https://www.gibsondunn.com/hong-kong-sfc-updates-guidance-on-tokenised-securities-related-activities/">Gibson Dunn：Hong Kong SFC Updates Guidance on Tokenised Securities-Related Activities</a></li>
+  <li><a href="https://www.pwchk.com/en/financial-services/publications/sfc-firms-engaging-in-tokenised-securities-nov2023.pdf">PwC：SFC firms engaging in tokenised securities（2023-11）</a></li>
+  <li><a href="https://www.sfc.hk/en/faqs/intermediaries/supervision/Use-of-External-Electronic-Data-Storage/Use-of-External-Electronic-Data-Storage">SFC：Use of External Electronic Data Storage FAQ</a></li>
+  <li><a href="https://www.hoganlovells.com/en/publications/new-sfc-requirements-on-electronic-data-storage">Hogan Lovells：New SFC requirements on electronic data storage</a></li>
+  <li><a href="https://sfc.hk/-/media/EN/files/ER/ASPIRe/ASPIRe-roadmap-for-Hong-Kongs-virtual-asset-market-Eng.pdf">SFC：ASPIRe roadmap for Hong Kong’s virtual asset market（2025-02）</a></li>
+</ul>
+
+<footer>由 Claude Code 審查程式碼並撰寫。程式碼位置以各 repo 的 <code>origin/v2/develop</code> 為準；漏洞數字為 2026-12-08 執行 <code>yarn audit --groups dependencies</code> 的結果。本報告不構成法律或合規意見。</footer>
+</main>
+</body>
+</html>
