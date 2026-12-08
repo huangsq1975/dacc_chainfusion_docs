@@ -16,28 +16,31 @@ E2E_BOND_PROFILE=hk-green-2023 ./run.sh
 set -a; . ../../../mockserver/.env.chain; set +a; E2E_BOND_PROFILE=hk-green-2023 ./run.sh --no-build   # 上鏈模式
 ```
 
-全部通過時印出 `12/12 steps passed`，結束碼為 0；任何一步失敗就停在那一步，結束碼為 1。建置約 3 分鐘，流程本身約 35 秒。
+全部通過時印出 `15/15 steps passed`，結束碼為 0；任何一步失敗就停在那一步，結束碼為 1。建置約 3 分鐘，流程本身約 35 秒。
 
 ## 跑了什麼
 
-每一步都以實際操作的人呼叫 GraphQL（發行方、兩位投資人、兩位 admin）。腳本主要讀資料庫來等非同步步驟完成。直接改資料的只有兩處：第 1 步設定兩位 admin 的密碼並清掉「要改密碼」的旗標（`Accounts.password`、`shouldChangePassword`），第 10 步把到期日改成今天。
+每一步都以實際操作的人呼叫 GraphQL（發行方、兩位投資人、兩位 admin）。腳本主要讀資料庫來等非同步步驟完成。入金由 mockserver 的 `/mock/deposits` 模擬偵測（不驗簽的控制端點，等同 Aegis 偵測到鏈上入金並發 `DEPOSIT_DETECTED`）。直接改資料的只有兩處：第 1 步設定兩位 admin 的密碼並清掉「要改密碼」的旗標（`Accounts.password`、`shouldChangePassword`），第 10 步把到期日改成今天。
 
 | # | 步驟 | 送到 mockserver 的請求 |
 |---|---|---|
 | 1 | 兩位 admin 登入（super admin，加上新增的第二位） | — |
 | 2 | 發行方、兩位機構投資人註冊，用驗證信的連結驗證 email | — |
 | 3 | KYC 審核、投資人資格審核 → 冷錢包開戶 | `client-requests` × 3、`wallets` × 6 |
+| 3a | 入金申報：CFX 入 maker、投資人託管錢包 → 自動申報；入發行持有錢包兩筆 → admin 申報一筆、忽略一筆；比對 `vaultGasBalances` | `/mock/deposits` × 4、`deposit-declarations` × 3 |
+| 3b | 外部地址：發行方登記被拒；投資人 B 登記 → admin 核准 → 冷錢包登記並加入託管錢包的提領白名單 → ACTIVE；投資人 A 登記冷錢包地址被拒、撤回一筆、被拒一筆、核准後由 admin 停用一筆 | `whitelisted-wallets` × 2、`wallets/{id}/whitelisted-wallets` × 2 |
 | 4 | admin 設定費率 → 發行方建立債券並上傳條款 PDF → 兩位 admin 核准 → 發行方鎖定費用並確認 | — |
 | 5 | CMTAT 合約設定，直到 READY（v0.11：`ALLOWLIST` 給 custodian） | 條款上傳、`deployments`、`GRANT_ROLE` × 6 |
 | 6 | 發行方設定募集條款並排程 → 排程開放 → 兩位投資人認購 → 發行方提前截止 | — |
 | 7 | 發行方配售並送審 → admin 核准 | `BATCH_SET_ALLOWLIST`（v0.11 由 custodian 簽署） |
 | 8 | admin 確認兩筆款項 → 交割發行，債券 ISSUED | `BATCH_MINT` |
-| 9 | 投資人 A 轉讓 100 單位給 B → admin 核准 | `BURN_AND_MINT` |
+| 8a | 入金申報：外部轉入本債券的 CMTAT 代幣 → 等 admin 決定 → admin 忽略，名冊與帳本不變 | `/mock/deposits` × 1 |
+| 9 | 投資人 A 轉讓給 B（`e2e` 100 單位；`hk-green-2023` 10,000,000 單位）→ admin 核准 | `BURN_AND_MINT` |
 | 10 | 到期日改成今天 → listener 排程把債券轉成 MATURED | — |
 | 11 | admin 確認每位持有人的本金付款 → 贖回，債券 REDEEMED | `BATCH_BURN` |
 | 12 | admin 對帳，持有人名冊與 mockserver 的帳本一致 | 持有人、代幣查詢 |
 
-第 8、9、11 步會比對 DigiQuick 的持有人名冊與 mockserver 的餘額，第 11 步確認 mockserver 的總量歸零。最後列出每種請求的數量、狀態，以及還沒處理的例外。
+第 8、8a、9、11 步會比對 DigiQuick 的持有人名冊與 mockserver 的餘額，第 11 步確認 mockserver 的總量歸零。最後列出每種請求的數量、狀態，以及還沒處理的例外。
 
 ## 需要的環境
 
@@ -83,11 +86,12 @@ listener 仍會照 `.env.main.local` 讀鏈上資料（舊 TokenFactory 流程�
 
 - **依據 v0.11。** maker 持有 `MINTER`、`BURNER`，custodian 持有 `ALLOWLIST`、`PAUSER`、`ENFORCER`、`ERC20ENFORCER`。第 5 步的角色摘要會印出實際分工；用 v0.7 的程式碼跑時 `ALLOWLIST` 是 maker。
 - **沒有涵蓋**：
-  - 投資人外部地址與提領（v0.7 §7.2 ⑤⑥、§7.4），DigiQuick 尚未實作。
+  - 提領（§7.4）：DigiQuick 尚未實作（外部地址開發計畫的 B 期）。
+  - 入金被 Aegis 拒絕或隔離（`REJECTED`、`QUARANTINED`）：申報的 referenceId 由 DigiQuick 產生，無法帶 mockserver 的標記觸發，在 digiquick-api 的整合測試裡。
   - 轉讓給還不在 allowlist 上的投資人（會多一筆 `SET_ALLOWLIST`）。
   - Aegis 拒絕、`TECHNICAL_RETRY`、結果不明等異常情況，這些在 digiquick-api 的 mockserver 整合測試裡。
   - 前台、後台畫面。
-- **mockserver 的限制**：自動核准、沒有真的鏈。gas 不足、代理改寫 request target、入口的 413／429 mockserver 有模擬，但本流程不觸發（在 digiquick-api 的整合測試裡）。通過不代表能通過 Dev 聯測。
+- **mockserver 的限制**：自動核准；預設沒有真的鏈（上鏈模式只上 CMTAT，入金與錢包仍為模擬）。gas 不足、代理改寫 request target、入口的 413／429 mockserver 有模擬，但本流程不觸發（在 digiquick-api 的整合測試裡）。通過不代表能通過 Dev 聯測。
 
 ## 檔案
 

@@ -101,6 +101,40 @@ const compareHoldings = async (mock, expectedEmpty = false) => {
 };
 const allowlisted = (ms, id) => holdersOf(ms, id).filter((h) => h.allowlisted).length;
 
+/** a company's cold-wallet wallet (issuer: by companyId; investor: through Investors) */
+const walletOf = async (companyId, purpose) => {
+  const [w] = await sql(
+    `SELECT w."walletId", w.address, c."clientId" FROM "VaultWallets" w JOIN "VaultClients" c ON c.id=w."vaultClientId"
+     LEFT JOIN "Investors" i ON i.id=c."investorId"
+     WHERE coalesce(c."companyId", i."companyId")=$1 AND w.purpose=$2 AND w.status='COMPLETED'`, [companyId, purpose]);
+  if (!w) throw new Error(`no ${purpose} wallet for ${companyId}`);
+  return w;
+};
+/** the mockserver detects a deposit (DEPOSIT_DETECTED webhook to DigiQuick) */
+const mockDeposit = async (key, body) => {
+  state.deposits = state.deposits ?? {};
+  if (!state.deposits[key]) {
+    state.deposits[key] = (await L.axios.post(`${L.MOCK}/mock/deposits`, body)).data.data.depositId;
+    save();
+  }
+  return state.deposits[key];
+};
+const depositRow = async (depositId) => (await sql(`SELECT * FROM "VaultDeposits" WHERE "depositId"=$1`, [depositId]))[0];
+const depositReaches = (depositId, want) => until(`deposit ${depositId} ${want}`, async () => {
+  const d = await depositRow(depositId);
+  if (d && d.status !== want && ['REJECTED', 'QUARANTINED', 'COMPLETED', 'IGNORED'].includes(d.status)) {
+    throw new Error(`deposit ${depositId} ended ${d.status} (${d.reason ?? ''}), expected ${want}`);
+  }
+  return d?.status === want && d;
+});
+const SENDER = '0x' + 'd0'.repeat(20); // an outside address that sends the deposits
+const addressRow = async (id) => (await sql(`SELECT * FROM "ExternalAddresses" WHERE id=$1`, [id]))[0];
+const addressReaches = (id, want) => until(`external address ${id} ${want}`, async () => {
+  const a = await addressRow(id);
+  if (a && a.status === 'FAILED') throw new Error(`external address ${id} FAILED ${a.failureCode} ${a.failureReason}`);
+  return a?.status === want && a;
+});
+
 async function main() {
   // ------------------------------------------------------------------ 1. admins
   await step('1 兩位後台管理員登入（super admin＋新增一位）', async () => {
@@ -149,6 +183,110 @@ async function main() {
     for (const c of [state.issuer, state.inv1, state.inv2]) await onboarded(c);
     const wallets = await sql(`SELECT c."companyId", w.purpose, w."walletId" FROM "VaultWallets" w JOIN "VaultClients" c ON c.id=w."vaultClientId" WHERE w.status='COMPLETED' ORDER BY 1,2`);
     return wallets.map((w) => `${w.companyId}:${w.purpose}`).join(' ');
+  });
+
+  // ------------------------------------------------------------------ 3a. deposits (gas)
+  await step('3a 入金申報：CFX 入 maker、投資人託管錢包自動申報；入發行持有錢包由 admin 申報一筆、忽略一筆', async () => {
+    const maker = await walletOf(state.issuer, 'MAKER');
+    const holding = await walletOf(state.issuer, 'ISSUANCE_HOLDING');
+    const custodyA = await walletOf(state.inv1, 'CUSTODY');
+    const dMaker = await mockDeposit('makerGas', { walletId: maker.walletId, amount: '50', fromAddress: SENDER });
+    const dCustody = await mockDeposit('custodyGas', { walletId: custodyA.walletId, amount: '5', fromAddress: SENDER });
+    const dDeclare = await mockDeposit('holdingDeclare', { walletId: holding.walletId, amount: '1', fromAddress: SENDER });
+    const dIgnore = await mockDeposit('holdingIgnore', { walletId: holding.walletId, amount: '2', fromAddress: SENDER });
+
+    // D2: gas into admin / maker / custodian / custody wallets is declared without an admin
+    for (const id of [dMaker, dCustody]) {
+      const d = await depositReaches(id, 'COMPLETED');
+      assert.equal(d.handling, 'AUTO', `deposit ${id} handling`);
+    }
+    // the issuance-holding wallet is not declared automatically: an admin decides
+    for (const [id, decide] of [[dDeclare, 'declare'], [dIgnore, 'ignore']]) {
+      const d = await until(`deposit ${id} recorded`, async () => depositRow(id));
+      assert.equal(d.handling, 'MANUAL', `deposit ${id} handling`);
+      if (d.status === 'NEEDS_REVIEW') {
+        assert.match(d.reason ?? '', /not declared automatically/);
+        if (decide === 'declare') {
+          await gql('adminA', `mutation($id:ID!,$n:String!){ declareVaultDeposit(id:$id, note:$n){ status } }`, { id: String(d.id), n: 'e2e: top-up for the issuance-holding wallet' });
+        } else {
+          await gql('adminA', `mutation($id:ID!,$r:String!){ ignoreVaultDeposit(id:$id, reason:$r){ status } }`, { id: String(d.id), r: 'e2e: not expected, left to Aegis' });
+        }
+      }
+    }
+    await depositReaches(dDeclare, 'COMPLETED');
+    await depositReaches(dIgnore, 'IGNORED');
+
+    const { vaultDeposits } = await gql('adminA', `{ vaultDeposits { depositId status handling } }`);
+    for (const id of [dMaker, dCustody, dDeclare, dIgnore]) assert.ok(vaultDeposits.some((v) => v.depositId === id), `deposit ${id} not listed`);
+    const { vaultGasBalances } = await gql('adminA', `{ vaultGasBalances { companyId purpose confirmedAmount } }`);
+    const makerGas = vaultGasBalances.find((g) => g.companyId === state.issuer && g.purpose === 'MAKER');
+    assert.equal(Number(makerGas?.confirmedAmount), 50, 'maker gas after the declaration');
+
+    const ms = await L.mockState();
+    const mockStatus = (id) => ms.deposits[id].status;
+    assert.deepEqual([dMaker, dCustody, dDeclare, dIgnore].map(mockStatus), ['COMPLETED', 'COMPLETED', 'COMPLETED', 'PENDING_DECLARATION']);
+    assert.equal(ms.wallets[custodyA.walletId].nativeConfirmed, String(5n * 10n ** 18n), 'custody gas in the cold wallet');
+    return `AUTO maker 50 CFX, custody A 5 CFX → COMPLETED; MANUAL 1 CFX declared → COMPLETED, 2 CFX ignored → IGNORED (cold wallet PENDING_DECLARATION); maker gas ${makerGas.confirmedAmount}`;
+  });
+
+  // ------------------------------------------------------------------ 3b. external addresses
+  await step('3b 外部地址：發行方不可登記；投資人 B 登記 → admin 核准 → 冷錢包登記與提領白名單 → ACTIVE；冷錢包地址、撤回、拒絕、停用', async () => {
+    const SUBMIT = `mutation($i:SubmitExternalAddressInput!){ submitExternalAddress(input:$i){ id status } }`;
+    const REVIEW = `mutation($id:ID!,$ok:Boolean!,$n:String){ reviewExternalAddress(id:$id, approve:$ok, note:$n){ id status } }`;
+    const input = (name, address) => ({ name, address, purpose: 'Self-custody (e2e)', declared: true });
+    const hex = (byte) => '0x' + byte.repeat(20);
+    state.ext = state.ext ?? {};
+    const submit = async (key, who, name, address) => {
+      if (!state.ext[key]) { state.ext[key] = (await gql(who, SUBMIT, { i: input(name, address) })).submitExternalAddress.id; save(); }
+      return state.ext[key];
+    };
+
+    // D2: only investors register addresses
+    await assert.rejects(gql('issuer', SUBMIT, { i: input('Issuer self-custody', hex('e1')) }), /Only investor (accounts|companies)/);
+
+    // investor B: approved → registered with the cold wallet and added to the custody wallet's whitelist
+    const b = await submit('bActive', 'inv2', 'B self-custody', hex('b1'));
+    if ((await addressRow(b)).status === 'PENDING_REVIEW') await gql('adminA', REVIEW, { id: b, ok: true, n: 'e2e: approved' });
+    const active = await addressReaches(b, 'ACTIVE');
+    const custodyB = await walletOf(state.inv2, 'CUSTODY');
+    const ms = await L.mockState();
+    const wl = ms.whitelisted[active.whitelistedWalletId];
+    assert.ok(wl, 'whitelisted wallet missing in the cold wallet');
+    assert.equal(wl.address.toLowerCase(), hex('b1'));
+    assert.equal(wl.owner, 'SELF');
+    assert.equal(wl.clientId, custodyB.clientId);
+    assert.ok(ms.wallets[custodyB.walletId].whitelistedWalletIds.includes(active.whitelistedWalletId), 'not on the custody wallet whitelist');
+    const mine = (await gql('inv2', `{ myExternalAddresses { id status } }`)).myExternalAddresses;
+    assert.ok(mine.some((x) => x.id === String(b) && x.status === 'ACTIVE'));
+
+    // investor A: a DigiQuick cold-wallet address is refused when submitted
+    const custodyA = await walletOf(state.inv1, 'CUSTODY');
+    await assert.rejects(gql('inv1', SUBMIT, { i: input('A custody wallet', custodyA.address) }), /cold-wallet address/);
+
+    // investor A: takes back an address before the review
+    const taken = await submit('aWithdrawn', 'inv1', 'A typo wallet', hex('a1'));
+    if ((await addressRow(taken)).status === 'PENDING_REVIEW') {
+      await gql('inv1', `mutation($id:ID!){ withdrawExternalAddress(id:$id){ status } }`, { id: taken });
+    }
+    assert.equal((await addressRow(taken)).status, 'WITHDRAWN');
+
+    // investor A: rejected with a note
+    const rejected = await submit('aRejected', 'inv1', 'A unknown wallet', hex('a2'));
+    if ((await addressRow(rejected)).status === 'PENDING_REVIEW') await gql('adminA', REVIEW, { id: rejected, ok: false, n: 'e2e: ownership not shown' });
+    assert.equal((await addressRow(rejected)).status, 'REJECTED');
+
+    // investor A: approved, then disabled by an admin (DigiQuick only; the cold wallet keeps it)
+    const disabled = await submit('aDisabled', 'inv1', 'A old wallet', hex('a3'));
+    if ((await addressRow(disabled)).status === 'PENDING_REVIEW') await gql('adminA', REVIEW, { id: disabled, ok: true, n: 'e2e: approved' });
+    if ((await addressRow(disabled)).status !== 'DISABLED') {
+      await addressReaches(disabled, 'ACTIVE');
+      await gql('adminA', `mutation($id:ID!,$r:String!){ disableExternalAddress(id:$id, reason:$r){ status } }`, { id: disabled, r: 'e2e: wallet retired' });
+    }
+    assert.equal((await addressRow(disabled)).status, 'DISABLED');
+
+    const requests = await sql(`SELECT "operationType", status FROM "VaultRequests" WHERE "operationType" IN ('WHITELISTED_WALLET_CREATE','WALLET_UPDATE') ORDER BY id`);
+    assert.ok(requests.every((r) => r.status === 'COMPLETED'));
+    return `B ${hex('b1').slice(0, 8)}… ACTIVE (whitelisted ${active.whitelistedWalletId.slice(0, 8)}); A: cold-wallet address refused at submit; WITHDRAWN, REJECTED, DISABLED; cold-wallet requests ${requests.map((r) => r.operationType).join(', ')}`;
   });
 
   // ------------------------------------------------------------------ 4. bond + review
@@ -275,6 +413,22 @@ async function main() {
     await until('bond ISSUED', async () => (await bondStatus()) === 'ISSUED');
     const ms = await L.mockState();
     return `register and mock: ${await compareHoldings(ms)}`;
+  });
+
+  // ------------------------------------------------------------------ 8a. token deposit from outside
+  await step('8a 入金申報：外部轉入本債券的 CMTAT 代幣 → 不在名冊，等 admin 決定 → admin 忽略 → 名冊與帳本不變', async () => {
+    const custodyB = await walletOf(state.inv2, 'CUSTODY');
+    const id = await mockDeposit('tokenIn', { walletId: custodyB.walletId, amount: '1000', cmtatTokenId: state.cmtatTokenId, fromAddress: SENDER });
+    const d = await until(`deposit ${id} recorded`, async () => depositRow(id));
+    assert.equal(d.handling, 'MANUAL');
+    if (d.status === 'NEEDS_REVIEW') {
+      assert.match(d.reason ?? '', /outside DigiQuick’s register/);
+      await gql('adminA', `mutation($id:ID!,$r:String!){ ignoreVaultDeposit(id:$id, reason:$r){ status } }`, { id: String(d.id), r: 'e2e: tokens not from the register' });
+    }
+    await depositReaches(id, 'IGNORED');
+    const ms = await L.mockState();
+    assert.equal(ms.deposits[id].status, 'PENDING_DECLARATION');
+    return `1000 ${d.symbol} from ${SENDER.slice(0, 8)}… IGNORED; register and mock: ${await compareHoldings(ms)}`;
   });
 
   // ------------------------------------------------------------------ 9. transfer
