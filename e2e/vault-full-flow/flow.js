@@ -10,6 +10,33 @@ const PW = 'E2e-Passw0rd!';
 const RUN = state.run ?? (state.run = String(Date.now()).slice(-6));
 save();
 
+/**
+ * 債券參數組（E2E_BOND_PROFILE）。預設 e2e 為原本的測試債券。
+ * hk-green-2023 依香港特區政府 2023 年 2 月首批代幣化綠色債券的公開條款：HK$8 億、一年期、票面利率 4.05%、港元計價。
+ * 名稱與發行人都標成測試資料，不冒用實際發行人；ISIN 為測試用編號。
+ */
+const PROFILES = {
+  e2e: {
+    issuerName: `Issuer ${RUN}`, tokenName: `E2E Note ${RUN}`, tokenSymbol: `E2E${RUN}`, tokenIdentifier: `E2E-NOTE-${RUN}`,
+    termsName: 'E2E Note Terms', onChainInformation: 'End-to-end test note', isinBody: `XS${RUN}000`,
+    currency: 'USD', issueSize: '1000000', unitNominal: '1', couponPercent: '5', tenorDays: 30,
+    minSubscriptionUnits: '100', subscriptions: ['600000', '400000'], transferUnits: '100',
+  },
+  'hk-green-2023': {
+    issuerName: `E2E Test Issuer ${RUN} (HKSAR green bond profile)`,
+    tokenName: `TEST HK Tokenised Green Bond ${RUN}`, tokenSymbol: `TGB${RUN}`, tokenIdentifier: `TEST-HKGB-2023-${RUN}`,
+    termsName: 'Test Tokenised Green Bond Terms (HK 2023 profile)',
+    onChainInformation: 'TEST ONLY - parameters modelled on the HK$800m one-year 4.05% tokenised green bond (Feb 2023); not a real security',
+    isinBody: `HK${RUN}000`,
+    currency: 'HKD', issueSize: '800000000', unitNominal: '1', couponPercent: '4.05', tenorDays: 365,
+    minSubscriptionUnits: '100000', subscriptions: ['500000000', '300000000'], transferUnits: '10000000',
+  },
+};
+const PROFILE_NAME = process.env.E2E_BOND_PROFILE || 'e2e';
+const P = PROFILES[PROFILE_NAME];
+if (!P) throw new Error(`unknown E2E_BOND_PROFILE ${PROFILE_NAME}; one of ${Object.keys(PROFILES).join(', ')}`);
+console.log(`bond profile: ${PROFILE_NAME} (${P.tokenName}, ${P.issueSize} ${P.currency}, ${P.couponPercent}%, ${P.tenorDays} days)`);
+
 const signInAdmin = (who, email) =>
   gql(who, `mutation($e:String!,$p:String!){ signInAdmin(email:$e, password:$p){ __typename } }`, { e: email, p: PW });
 const signInCustomer = (who, email) =>
@@ -74,6 +101,40 @@ const compareHoldings = async (mock, expectedEmpty = false) => {
 };
 const allowlisted = (ms, id) => holdersOf(ms, id).filter((h) => h.allowlisted).length;
 
+/** a company's cold-wallet wallet (issuer: by companyId; investor: through Investors) */
+const walletOf = async (companyId, purpose) => {
+  const [w] = await sql(
+    `SELECT w."walletId", w.address, c."clientId" FROM "VaultWallets" w JOIN "VaultClients" c ON c.id=w."vaultClientId"
+     LEFT JOIN "Investors" i ON i.id=c."investorId"
+     WHERE coalesce(c."companyId", i."companyId")=$1 AND w.purpose=$2 AND w.status='COMPLETED'`, [companyId, purpose]);
+  if (!w) throw new Error(`no ${purpose} wallet for ${companyId}`);
+  return w;
+};
+/** the mockserver detects a deposit (DEPOSIT_DETECTED webhook to DigiQuick) */
+const mockDeposit = async (key, body) => {
+  state.deposits = state.deposits ?? {};
+  if (!state.deposits[key]) {
+    state.deposits[key] = (await L.axios.post(`${L.MOCK}/mock/deposits`, body)).data.data.depositId;
+    save();
+  }
+  return state.deposits[key];
+};
+const depositRow = async (depositId) => (await sql(`SELECT * FROM "VaultDeposits" WHERE "depositId"=$1`, [depositId]))[0];
+const depositReaches = (depositId, want) => until(`deposit ${depositId} ${want}`, async () => {
+  const d = await depositRow(depositId);
+  if (d && d.status !== want && ['REJECTED', 'QUARANTINED', 'COMPLETED', 'IGNORED'].includes(d.status)) {
+    throw new Error(`deposit ${depositId} ended ${d.status} (${d.reason ?? ''}), expected ${want}`);
+  }
+  return d?.status === want && d;
+});
+const SENDER = '0x' + 'd0'.repeat(20); // an outside address that sends the deposits
+const addressRow = async (id) => (await sql(`SELECT * FROM "ExternalAddresses" WHERE id=$1`, [id]))[0];
+const addressReaches = (id, want) => until(`external address ${id} ${want}`, async () => {
+  const a = await addressRow(id);
+  if (a && a.status === 'FAILED') throw new Error(`external address ${id} FAILED ${a.failureCode} ${a.failureReason}`);
+  return a?.status === want && a;
+});
+
 async function main() {
   // ------------------------------------------------------------------ 1. admins
   await step('1 兩位後台管理員登入（super admin＋新增一位）', async () => {
@@ -94,7 +155,7 @@ async function main() {
   });
 
   // ------------------------------------------------------------------ 2. sign-ups
-  await step('2 發行方、兩位投資人註冊並驗證 email', async () => {
+  await step('2 發行方、投資人 A、B 註冊並驗證 email（投資人 C 在 9b）', async () => {
     if (!state.issuer) { state.issuer = await signUp('issuer', 'ISSUER', `ISS${RUN}`, `Issuer ${RUN}`, `issuer${RUN}@e2e.test`); save(); }
     if (!state.inv1) { state.inv1 = await signUp('inv1', 'INVESTOR', `INVA${RUN}`, `Investor A ${RUN}`, `inva${RUN}@e2e.test`); save(); }
     if (!state.inv2) { state.inv2 = await signUp('inv2', 'INVESTOR', `INVB${RUN}`, `Investor B ${RUN}`, `invb${RUN}@e2e.test`); save(); }
@@ -124,19 +185,124 @@ async function main() {
     return wallets.map((w) => `${w.companyId}:${w.purpose}`).join(' ');
   });
 
+  // ------------------------------------------------------------------ 3a. deposits (gas)
+  await step('3a 入金申報：CFX 入 maker、投資人託管錢包自動申報；入發行持有錢包由 admin 申報一筆、忽略一筆', async () => {
+    const maker = await walletOf(state.issuer, 'MAKER');
+    const holding = await walletOf(state.issuer, 'ISSUANCE_HOLDING');
+    const custodyA = await walletOf(state.inv1, 'CUSTODY');
+    const dMaker = await mockDeposit('makerGas', { walletId: maker.walletId, amount: '50', fromAddress: SENDER });
+    const dCustody = await mockDeposit('custodyGas', { walletId: custodyA.walletId, amount: '5', fromAddress: SENDER });
+    const dDeclare = await mockDeposit('holdingDeclare', { walletId: holding.walletId, amount: '1', fromAddress: SENDER });
+    const dIgnore = await mockDeposit('holdingIgnore', { walletId: holding.walletId, amount: '2', fromAddress: SENDER });
+
+    // D2: gas into admin / maker / custodian / custody wallets is declared without an admin
+    for (const id of [dMaker, dCustody]) {
+      const d = await depositReaches(id, 'COMPLETED');
+      assert.equal(d.handling, 'AUTO', `deposit ${id} handling`);
+    }
+    // the issuance-holding wallet is not declared automatically: an admin decides
+    for (const [id, decide] of [[dDeclare, 'declare'], [dIgnore, 'ignore']]) {
+      const d = await until(`deposit ${id} recorded`, async () => depositRow(id));
+      assert.equal(d.handling, 'MANUAL', `deposit ${id} handling`);
+      if (d.status === 'NEEDS_REVIEW') {
+        assert.match(d.reason ?? '', /not declared automatically/);
+        if (decide === 'declare') {
+          await gql('adminA', `mutation($id:ID!,$n:String!){ declareVaultDeposit(id:$id, note:$n){ status } }`, { id: String(d.id), n: 'e2e: top-up for the issuance-holding wallet' });
+        } else {
+          await gql('adminA', `mutation($id:ID!,$r:String!){ ignoreVaultDeposit(id:$id, reason:$r){ status } }`, { id: String(d.id), r: 'e2e: not expected, left to Aegis' });
+        }
+      }
+    }
+    await depositReaches(dDeclare, 'COMPLETED');
+    await depositReaches(dIgnore, 'IGNORED');
+
+    const { vaultDeposits } = await gql('adminA', `{ vaultDeposits { depositId status handling } }`);
+    for (const id of [dMaker, dCustody, dDeclare, dIgnore]) assert.ok(vaultDeposits.some((v) => v.depositId === id), `deposit ${id} not listed`);
+    const { vaultGasBalances } = await gql('adminA', `{ vaultGasBalances { companyId purpose confirmedAmount } }`);
+    const makerGas = vaultGasBalances.find((g) => g.companyId === state.issuer && g.purpose === 'MAKER');
+    assert.equal(Number(makerGas?.confirmedAmount), 50, 'maker gas after the declaration');
+
+    const ms = await L.mockState();
+    const mockStatus = (id) => ms.deposits[id].status;
+    assert.deepEqual([dMaker, dCustody, dDeclare, dIgnore].map(mockStatus), ['COMPLETED', 'COMPLETED', 'COMPLETED', 'PENDING_DECLARATION']);
+    assert.equal(ms.wallets[custodyA.walletId].nativeConfirmed, String(5n * 10n ** 18n), 'custody gas in the cold wallet');
+    return `AUTO maker 50 CFX, custody A 5 CFX → COMPLETED; MANUAL 1 CFX declared → COMPLETED, 2 CFX ignored → IGNORED (cold wallet PENDING_DECLARATION); maker gas ${makerGas.confirmedAmount}`;
+  });
+
+  // ------------------------------------------------------------------ 3b. external addresses
+  await step('3b 外部地址：發行方不可登記；投資人 B 登記 → admin 核准 → 冷錢包登記與提領白名單 → ACTIVE；冷錢包地址、撤回、拒絕、停用', async () => {
+    const SUBMIT = `mutation($i:SubmitExternalAddressInput!){ submitExternalAddress(input:$i){ id status } }`;
+    const REVIEW = `mutation($id:ID!,$ok:Boolean!,$n:String){ reviewExternalAddress(id:$id, approve:$ok, note:$n){ id status } }`;
+    const input = (name, address) => ({ name, address, purpose: 'Self-custody (e2e)', declared: true });
+    const hex = (byte) => '0x' + byte.repeat(20);
+    state.ext = state.ext ?? {};
+    const submit = async (key, who, name, address) => {
+      if (!state.ext[key]) { state.ext[key] = (await gql(who, SUBMIT, { i: input(name, address) })).submitExternalAddress.id; save(); }
+      return state.ext[key];
+    };
+
+    // D2: only investors register addresses
+    await assert.rejects(gql('issuer', SUBMIT, { i: input('Issuer self-custody', hex('e1')) }), /Only investor (accounts|companies)/);
+
+    // investor B: approved → registered with the cold wallet and added to the custody wallet's whitelist
+    const b = await submit('bActive', 'inv2', 'B self-custody', hex('b1'));
+    if ((await addressRow(b)).status === 'PENDING_REVIEW') await gql('adminA', REVIEW, { id: b, ok: true, n: 'e2e: approved' });
+    const active = await addressReaches(b, 'ACTIVE');
+    const custodyB = await walletOf(state.inv2, 'CUSTODY');
+    const ms = await L.mockState();
+    const wl = ms.whitelisted[active.whitelistedWalletId];
+    assert.ok(wl, 'whitelisted wallet missing in the cold wallet');
+    assert.equal(wl.address.toLowerCase(), hex('b1'));
+    assert.equal(wl.owner, 'SELF');
+    assert.equal(wl.clientId, custodyB.clientId);
+    assert.ok(ms.wallets[custodyB.walletId].whitelistedWalletIds.includes(active.whitelistedWalletId), 'not on the custody wallet whitelist');
+    const mine = (await gql('inv2', `{ myExternalAddresses { id status } }`)).myExternalAddresses;
+    assert.ok(mine.some((x) => x.id === String(b) && x.status === 'ACTIVE'));
+
+    // investor A: a DigiQuick cold-wallet address is refused when submitted
+    const custodyA = await walletOf(state.inv1, 'CUSTODY');
+    await assert.rejects(gql('inv1', SUBMIT, { i: input('A custody wallet', custodyA.address) }), /cold-wallet address/);
+
+    // investor A: takes back an address before the review
+    const taken = await submit('aWithdrawn', 'inv1', 'A typo wallet', hex('a1'));
+    if ((await addressRow(taken)).status === 'PENDING_REVIEW') {
+      await gql('inv1', `mutation($id:ID!){ withdrawExternalAddress(id:$id){ status } }`, { id: taken });
+    }
+    assert.equal((await addressRow(taken)).status, 'WITHDRAWN');
+
+    // investor A: rejected with a note
+    const rejected = await submit('aRejected', 'inv1', 'A unknown wallet', hex('a2'));
+    if ((await addressRow(rejected)).status === 'PENDING_REVIEW') await gql('adminA', REVIEW, { id: rejected, ok: false, n: 'e2e: ownership not shown' });
+    assert.equal((await addressRow(rejected)).status, 'REJECTED');
+
+    // investor A: approved, then disabled by an admin (DigiQuick only; the cold wallet keeps it)
+    const disabled = await submit('aDisabled', 'inv1', 'A old wallet', hex('a3'));
+    if ((await addressRow(disabled)).status === 'PENDING_REVIEW') await gql('adminA', REVIEW, { id: disabled, ok: true, n: 'e2e: approved' });
+    if ((await addressRow(disabled)).status !== 'DISABLED') {
+      await addressReaches(disabled, 'ACTIVE');
+      await gql('adminA', `mutation($id:ID!,$r:String!){ disableExternalAddress(id:$id, reason:$r){ status } }`, { id: disabled, r: 'e2e: wallet retired' });
+    }
+    assert.equal((await addressRow(disabled)).status, 'DISABLED');
+
+    const requests = await sql(`SELECT "operationType", status FROM "VaultRequests" WHERE "operationType" IN ('WHITELISTED_WALLET_CREATE','WALLET_UPDATE') ORDER BY id`);
+    assert.ok(requests.every((r) => r.status === 'COMPLETED'));
+    return `B ${hex('b1').slice(0, 8)}… ACTIVE (whitelisted ${active.whitelistedWalletId.slice(0, 8)}); A: cold-wallet address refused at submit; WITHDRAWN, REJECTED, DISABLED; cold-wallet requests ${requests.map((r) => r.operationType).join(', ')}`;
+  });
+
   // ------------------------------------------------------------------ 4. bond + review
   await step('4 發行方建立債券（上傳條款 PDF）→ 兩位 admin 核准 → 發行方確認', async () => {
     await gql('adminA', `mutation($c:ID!){ updateCompanyAssetTypeFees(companyId:$c, inputs:[{assetTypeId:BOND, fee:"100"}]){ id } }`, { c: state.issuer });
     if (!state.bond) {
       const pdf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
       const termsFileId = await L.upload('issuer', 'e2e-terms.pdf', pdf);
+      state.profile = PROFILE_NAME; save();
       const r = await gql('issuer', `mutation($i:CreateBondInput!){ createBondAsset(input:$i){ id } }`, {
         i: {
-          tokenName: `E2E Note ${RUN}`, tokenSymbol: `E2E${RUN}`, decimals: 0,
-          tokenIdentifier: `E2E-NOTE-${RUN}`, termsName: 'E2E Note Terms', termsFileId,
-          onChainInformation: 'End-to-end test note', isin: isin(`XS${RUN}000`),
-          issuer: `Issuer ${RUN}`, issueSize: { value: '1000000', currency: 'USD' },
-          issueDate: today(0), repaymentDate: today(30), fixedInterestRate: '5',
+          tokenName: P.tokenName, tokenSymbol: P.tokenSymbol, decimals: 0,
+          tokenIdentifier: P.tokenIdentifier, termsName: P.termsName, termsFileId,
+          onChainInformation: P.onChainInformation, isin: isin(P.isinBody),
+          issuer: P.issuerName, issueSize: { value: P.issueSize, currency: P.currency },
+          issueDate: today(0), repaymentDate: today(P.tenorDays), fixedInterestRate: P.couponPercent,
           minDenomination: '1', additionalAttributes: [],
         },
       });
@@ -186,8 +352,8 @@ async function main() {
       const end = new Date(Date.now() + 864e5).toISOString();
       await gql('issuer', `mutation($a:ID!,$i:OfferingTermsInputDto!){ saveBondOfferingTerms(assetId:$a, input:$i){ id } }`, {
         a: state.bond,
-        i: { subscriptionStartAt: start, subscriptionEndAt: end, settlementDate: today(3), minSubscriptionUnits: '100',
-             incrementUnits: '1', maxIssueUnits: '1000000', unitNominal: '1', currency: 'USD', issuePricePercent: '100' },
+        i: { subscriptionStartAt: start, subscriptionEndAt: end, settlementDate: today(3), minSubscriptionUnits: P.minSubscriptionUnits,
+             incrementUnits: '1', maxIssueUnits: P.issueSize, unitNominal: P.unitNominal, currency: P.currency, issuePricePercent: '100' },
       });
       await gql('issuer', `mutation($a:ID!){ scheduleBondOffering(assetId:$a){ id } }`, { a: state.bond });
       [o] = await sql(`SELECT * FROM "Offerings" WHERE "assetId"=$1`, [state.bond]);
@@ -196,8 +362,8 @@ async function main() {
     await until('offering OPEN', async () => (await sql(`SELECT status FROM "Offerings" WHERE id=$1`, [o.id]))[0].status !== 'SCHEDULED');
     const subs = await sql(`SELECT * FROM "Subscriptions" WHERE "offeringId"=$1 AND status<>'CANCELLED'`, [o.id]);
     if (subs.length === 0) {
-      await gql('inv1', `mutation($o:ID!){ subscribeToBondOffering(offeringId:$o, units:"600000"){ id } }`, { o: o.id });
-      await gql('inv2', `mutation($o:ID!){ subscribeToBondOffering(offeringId:$o, units:"400000"){ id } }`, { o: o.id });
+      await gql('inv1', `mutation($o:ID!,$u:String!){ subscribeToBondOffering(offeringId:$o, units:$u){ id } }`, { o: o.id, u: P.subscriptions[0] });
+      await gql('inv2', `mutation($o:ID!,$u:String!){ subscribeToBondOffering(offeringId:$o, units:$u){ id } }`, { o: o.id, u: P.subscriptions[1] });
     }
     if ((await sql(`SELECT status FROM "Offerings" WHERE id=$1`, [o.id]))[0].status === 'OPEN') {
       await gql('issuer', `mutation($a:ID!){ closeBondOffering(assetId:$a){ id } }`, { a: state.bond });
@@ -236,7 +402,7 @@ async function main() {
     for (const a of allocations) {
       if (a.confirmedAt) continue;
       await gql('adminA', `mutation($a:ID!,$i:AllocationPaymentInputDto!){ confirmAllocationPayment(allocationId:$a, input:$i){ id } }`, {
-        a: String(a.id), i: { amountReceived: String(a.units), receivedOn: today(0), paymentReference: `PAY-${a.id}` },
+        a: String(a.id), i: { amountReceived: String(BigInt(a.units) * BigInt(P.unitNominal)), receivedOn: today(0), paymentReference: `PAY-${a.id}` },
       });
     }
     if ((await bondStatus()) !== 'ISSUED') {
@@ -249,12 +415,28 @@ async function main() {
     return `register and mock: ${await compareHoldings(ms)}`;
   });
 
+  // ------------------------------------------------------------------ 8a. token deposit from outside
+  await step('8a 入金申報：外部轉入本債券的 CMTAT 代幣 → 不在名冊，等 admin 決定 → admin 忽略 → 名冊與帳本不變', async () => {
+    const custodyB = await walletOf(state.inv2, 'CUSTODY');
+    const id = await mockDeposit('tokenIn', { walletId: custodyB.walletId, amount: '1000', cmtatTokenId: state.cmtatTokenId, fromAddress: SENDER });
+    const d = await until(`deposit ${id} recorded`, async () => depositRow(id));
+    assert.equal(d.handling, 'MANUAL');
+    if (d.status === 'NEEDS_REVIEW') {
+      assert.match(d.reason ?? '', /outside DigiQuick’s register/);
+      await gql('adminA', `mutation($id:ID!,$r:String!){ ignoreVaultDeposit(id:$id, reason:$r){ status } }`, { id: String(d.id), r: 'e2e: tokens not from the register' });
+    }
+    await depositReaches(id, 'IGNORED');
+    const ms = await L.mockState();
+    assert.equal(ms.deposits[id].status, 'PENDING_DECLARATION');
+    return `1000 ${d.symbol} from ${SENDER.slice(0, 8)}… IGNORED; register and mock: ${await compareHoldings(ms)}`;
+  });
+
   // ------------------------------------------------------------------ 9. transfer
-  await step('9 投資人 A 轉讓 100 單位給投資人 B → admin 核准 → BURN_AND_MINT', async () => {
+  await step(`9 投資人 A 轉讓 ${P.transferUnits} 單位給投資人 B → admin 核准 → BURN_AND_MINT`, async () => {
     let [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' ORDER BY id DESC LIMIT 1`, [state.bond]);
     if (!c) {
-      await gql('inv1', `mutation($a:ID!,$to:String!){ requestBondTransfer(assetId:$a, toRegistrationNo:$to, units:"100", reason:"e2e transfer"){ id } }`, {
-        a: state.bond, to: `INC-INVB${RUN}`,
+      await gql('inv1', `mutation($a:ID!,$to:String!,$u:String!){ requestBondTransfer(assetId:$a, toRegistrationNo:$to, units:$u, reason:"e2e transfer"){ id } }`, {
+        a: state.bond, to: `INC-INVB${RUN}`, u: P.transferUnits,
       });
       [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' ORDER BY id DESC LIMIT 1`, [state.bond]);
     }
@@ -268,6 +450,117 @@ async function main() {
     });
     const ms = await L.mockState();
     return `register and mock: ${await compareHoldings(ms)}`;
+  });
+
+  // ------------------------------------------------------------------ 9a. coupon
+  await step(`9a 票息：拍記錄日快照（時間捷徑：名冊提前一天）→ admin 記錄 ${P.couponPercent}% 票息 → 投資人只看到自己的一筆`, async () => {
+    const TAKE = `mutation($a:ID!,$d:String!){ takeHoldingSnapshot(assetId:$a, recordDate:$d){ id recordDate totalUnits holderCount } }`;
+    const RECORD = `mutation($i:CouponPaymentInput!){ recordCouponPayment(input:$i){ assetId } }`;
+    const lifecycle = async () => (await gql('adminA', `query($a:ID!){ bondLifecycle(assetId:$a){
+      coupons { id recordDate paymentDate currency totalAmount lines { walletId units amount } }
+      snapshots { id recordDate totalUnits couponPaymentId } } }`, { a: state.bond })).bondLifecycle;
+    const recordDate = today(-1); // a record date has to be over (Hong Kong)
+
+    // the snapshot: today is refused; yesterday's holds the current positions once the register is moved back a day
+    let lc = await lifecycle();
+    let snap = (lc.snapshots ?? []).find((x) => x.recordDate === recordDate);
+    if (!snap) {
+      await assert.rejects(gql('adminA', TAKE, { a: state.bond, d: today(0) }), /before today/);
+      // the register is insert only (trigger): lift it for this one update, in one transaction
+      await sql(`BEGIN;
+        ALTER TABLE "RegisterEntries" DISABLE TRIGGER "TRG_RegisterEntries_insert_only";
+        UPDATE "RegisterEntries" SET "createdAt" = "createdAt" - interval '1 day' WHERE "assetId" = ${Number(state.bond)};
+        ALTER TABLE "RegisterEntries" ENABLE TRIGGER "TRG_RegisterEntries_insert_only";
+        COMMIT;`);
+      snap = (await gql('adminA', TAKE, { a: state.bond, d: recordDate })).takeHoldingSnapshot;
+    }
+    const { holdingSnapshot } = await gql('adminA', `query($id:ID!){ holdingSnapshot(id:$id){ totalUnits holderCount lines { walletId units } } }`, { id: snap.id });
+    const register = await sql(`SELECT "walletId", SUM(units)::text u FROM "RegisterEntries" WHERE "assetId"=$1 GROUP BY 1 HAVING SUM(units)<>0`, [state.bond]);
+    assert.deepEqual(
+      holdingSnapshot.lines.map((l) => `${l.walletId}=${l.units}`).sort(),
+      register.map((r) => `${r.walletId}=${r.u}`).sort(), 'snapshot and register differ');
+
+    // the coupon: face value × rate, in cents
+    const bp = BigInt(Math.round(Number(P.couponPercent) * 100)); // basis points
+    const money = (cents) => `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+    const amountOf = (units) => (BigInt(units) * BigInt(P.unitNominal) * bp) / 100n;
+    const lines = holdingSnapshot.lines.map((l) => ({ walletId: l.walletId, amount: money(amountOf(l.units)) }));
+    const expectedTotal = money(holdingSnapshot.lines.reduce((sum, l) => sum + amountOf(l.units), 0n));
+    const input = (ls) => ({ assetId: state.bond, snapshotId: snap.id, paymentDate: today(0), currency: P.currency,
+      paymentReference: `CPN-${RUN}`, note: `e2e ${P.couponPercent}% coupon`, lines: ls });
+    lc = await lifecycle();
+    if (!(lc.coupons ?? []).length) {
+      await assert.rejects(gql('adminA', RECORD, { i: input(lines.slice(1)) }), /an amount is required/);
+      await assert.rejects(gql('adminA', RECORD, { i: { ...input(lines), paymentDate: today(1) } }), /future/i);
+      await gql('adminA', RECORD, { i: input(lines) });
+      lc = await lifecycle();
+    }
+    const [coupon] = lc.coupons;
+    assert.equal(coupon.totalAmount, expectedTotal);
+    assert.equal(coupon.currency, P.currency);
+    assert.equal(coupon.recordDate, recordDate);
+    assert.equal((lc.snapshots ?? []).find((x) => x.id === snap.id)?.couponPaymentId, coupon.id);
+    await assert.rejects(gql('adminA', RECORD, { i: input(lines) }), /already recorded/);
+
+    // each investor sees only its own line
+    for (const who of ['inv1', 'inv2']) {
+      const mine = (await gql(who, `{ myBondLifecycle { coupons { totalAmount lines { walletId amount } } } }`)).myBondLifecycle.coupons;
+      assert.equal(mine.length, 1, `${who} coupons`);
+      assert.equal(mine[0].lines.length, 1, `${who} sees other holders`);
+      assert.equal(mine[0].lines[0].amount, lines.find((l) => l.walletId === mine[0].lines[0].walletId).amount);
+    }
+    return `snapshot ${recordDate} ${holdingSnapshot.holderCount} holders ${holdingSnapshot.totalUnits} units; coupon ${coupon.totalAmount} ${coupon.currency} (${lines.map((l) => l.amount).join(' + ')})`;
+  });
+
+  // ------------------------------------------------------------------ 9b. transfer to an investor not on the allowlist
+  await step(`9b 投資人 B 轉讓 ${P.transferUnits} 單位給尚未在 allowlist 的投資人 C → admin 核准 → 先 SET_ALLOWLIST 再 BURN_AND_MINT`, async () => {
+    const REQUEST = `mutation($a:ID!,$to:String!,$u:String!){ requestBondTransfer(assetId:$a, toRegistrationNo:$to, units:$u, reason:"e2e transfer to a new holder"){ id } }`;
+    const vars = { a: state.bond, to: `INC-INVC${RUN}`, u: P.transferUnits };
+    // investor C: registered, not yet KYC'd → not an eligible receiver
+    if (!state.inv3) {
+      state.inv3 = await signUp('inv3', 'INVESTOR', `INVC${RUN}`, `Investor C ${RUN}`, `invc${RUN}@e2e.test`); save();
+      await signInCustomer('inv3', `invc${RUN}@e2e.test`);
+      await assert.rejects(gql('inv2', REQUEST, vars), /No eligible investor/);
+    }
+    await signInCustomer('inv3', `invc${RUN}@e2e.test`);
+    await gql('adminA', `mutation($c:ID!){ reviewCompany(companyId:$c, action:APPROVE){ id } }`, { c: state.inv3 }).catch((e) => {
+      if (!/CannotReview|current state/i.test(e.message)) throw e;
+    });
+    await gql('adminA', `mutation($c:ID!){ reviewInvestorEligibility(companyId:$c, action:APPROVE, category:"institutional", validUntil:"2030-12-31"){ id } }`, { c: state.inv3 }).catch((e) => {
+      if (!/state/i.test(e.message)) throw e;
+    });
+    await onboarded(state.inv3);
+    const custodyC = await walletOf(`INVC${RUN}`, 'CUSTODY');
+
+    // C's custody wallet is not on the token's allowlist and holds nothing
+    let [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' AND "toWalletId"=$2`, [state.bond, custodyC.walletId]);
+    if (!c) {
+      const before = holdersOf(await L.mockState(), state.cmtatTokenId).find((h) => (h.key ?? `w:${h.walletId}`) === `w:${custodyC.walletId}`);
+      assert.ok(!before?.allowlisted, 'C is already on the allowlist');
+      await gql('inv2', REQUEST, vars);
+      [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' AND "toWalletId"=$2`, [state.bond, custodyC.walletId]);
+    }
+    if (c.status === 'PENDING_APPROVAL') {
+      await gql('adminA', `mutation($id:ID!){ approveLifecycleChange(id:$id, note:"ok"){ id } }`, { id: String(c.id) });
+    }
+    await until('transfer to C COMPLETED', async () => {
+      const [x] = await sql(`SELECT status, failure FROM "LifecycleChanges" WHERE id=$1`, [c.id]);
+      if (/FAIL/.test(x.status)) throw new Error(`${x.status} ${JSON.stringify(x.failure)}`);
+      return x.status === 'COMPLETED';
+    });
+
+    // the allowlist went first, then the transfer; step 9's receiver (B, a holder) needed none
+    [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE id=$1`, [c.id]);
+    assert.ok(c.allowlistIntentId && c.allowlistedAt, 'no allowlist step');
+    const reqs = await sql(`SELECT "referenceId", "cmtatAction", status, "createdAt" FROM "VaultRequests" WHERE "referenceId" IN ($1, $2) ORDER BY "createdAt"`,
+      [`dq-xfer-${c.id}-al`, `dq-xfer-${c.id}`]);
+    assert.deepEqual(reqs.map((r) => `${r.cmtatAction} ${r.status}`), ['SET_ALLOWLIST COMPLETED', 'BURN_AND_MINT COMPLETED']);
+    const [first] = await sql(`SELECT id, "allowlistIntentId" FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' ORDER BY id LIMIT 1`, [state.bond]);
+    assert.equal(first.allowlistIntentId, null, 'step 9 should not have needed the allowlist');
+    const ms = await L.mockState();
+    const after = holdersOf(ms, state.cmtatTokenId).find((h) => (h.key ?? `w:${h.walletId}`) === `w:${custodyC.walletId}`);
+    assert.ok(after?.allowlisted, 'C is not on the allowlist in the mock');
+    return `${reqs.map((r) => r.referenceId + ' ' + r.cmtatAction).join(' → ')}; register and mock: ${await compareHoldings(ms)}`;
   });
 
   // ------------------------------------------------------------------ 10. maturity
@@ -288,7 +581,7 @@ async function main() {
       const [done] = await sql(`SELECT id FROM "Redemptions" WHERE "assetId"=$1 AND "walletId"=$2`, [state.bond, h.walletId]);
       if (done) continue;
       await gql('adminA', `mutation($i:RedemptionPaymentInput!){ confirmRedemptionPayment(input:$i){ id } }`, {
-        i: { assetId: state.bond, walletId: h.walletId, amountPaid: h.u, currency: 'USD', paidOn: today(0), paymentReference: `RED-${h.walletId.slice(0, 8)}` },
+        i: { assetId: state.bond, walletId: h.walletId, amountPaid: String(BigInt(h.u) * BigInt(P.unitNominal)), currency: P.currency, paidOn: today(0), paymentReference: `RED-${h.walletId.slice(0, 8)}` },
       });
     }
     if ((await bondStatus()) !== 'REDEEMED') {
