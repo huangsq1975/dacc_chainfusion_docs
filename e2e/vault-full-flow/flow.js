@@ -155,7 +155,7 @@ async function main() {
   });
 
   // ------------------------------------------------------------------ 2. sign-ups
-  await step('2 發行方、兩位投資人註冊並驗證 email', async () => {
+  await step('2 發行方、投資人 A、B 註冊並驗證 email（投資人 C 在 9b）', async () => {
     if (!state.issuer) { state.issuer = await signUp('issuer', 'ISSUER', `ISS${RUN}`, `Issuer ${RUN}`, `issuer${RUN}@e2e.test`); save(); }
     if (!state.inv1) { state.inv1 = await signUp('inv1', 'INVESTOR', `INVA${RUN}`, `Investor A ${RUN}`, `inva${RUN}@e2e.test`); save(); }
     if (!state.inv2) { state.inv2 = await signUp('inv2', 'INVESTOR', `INVB${RUN}`, `Investor B ${RUN}`, `invb${RUN}@e2e.test`); save(); }
@@ -510,6 +510,57 @@ async function main() {
       assert.equal(mine[0].lines[0].amount, lines.find((l) => l.walletId === mine[0].lines[0].walletId).amount);
     }
     return `snapshot ${recordDate} ${holdingSnapshot.holderCount} holders ${holdingSnapshot.totalUnits} units; coupon ${coupon.totalAmount} ${coupon.currency} (${lines.map((l) => l.amount).join(' + ')})`;
+  });
+
+  // ------------------------------------------------------------------ 9b. transfer to an investor not on the allowlist
+  await step(`9b 投資人 B 轉讓 ${P.transferUnits} 單位給尚未在 allowlist 的投資人 C → admin 核准 → 先 SET_ALLOWLIST 再 BURN_AND_MINT`, async () => {
+    const REQUEST = `mutation($a:ID!,$to:String!,$u:String!){ requestBondTransfer(assetId:$a, toRegistrationNo:$to, units:$u, reason:"e2e transfer to a new holder"){ id } }`;
+    const vars = { a: state.bond, to: `INC-INVC${RUN}`, u: P.transferUnits };
+    // investor C: registered, not yet KYC'd → not an eligible receiver
+    if (!state.inv3) {
+      state.inv3 = await signUp('inv3', 'INVESTOR', `INVC${RUN}`, `Investor C ${RUN}`, `invc${RUN}@e2e.test`); save();
+      await signInCustomer('inv3', `invc${RUN}@e2e.test`);
+      await assert.rejects(gql('inv2', REQUEST, vars), /No eligible investor/);
+    }
+    await signInCustomer('inv3', `invc${RUN}@e2e.test`);
+    await gql('adminA', `mutation($c:ID!){ reviewCompany(companyId:$c, action:APPROVE){ id } }`, { c: state.inv3 }).catch((e) => {
+      if (!/CannotReview|current state/i.test(e.message)) throw e;
+    });
+    await gql('adminA', `mutation($c:ID!){ reviewInvestorEligibility(companyId:$c, action:APPROVE, category:"institutional", validUntil:"2030-12-31"){ id } }`, { c: state.inv3 }).catch((e) => {
+      if (!/state/i.test(e.message)) throw e;
+    });
+    await onboarded(state.inv3);
+    const custodyC = await walletOf(`INVC${RUN}`, 'CUSTODY');
+
+    // C's custody wallet is not on the token's allowlist and holds nothing
+    let [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' AND "toWalletId"=$2`, [state.bond, custodyC.walletId]);
+    if (!c) {
+      const before = holdersOf(await L.mockState(), state.cmtatTokenId).find((h) => (h.key ?? `w:${h.walletId}`) === `w:${custodyC.walletId}`);
+      assert.ok(!before?.allowlisted, 'C is already on the allowlist');
+      await gql('inv2', REQUEST, vars);
+      [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' AND "toWalletId"=$2`, [state.bond, custodyC.walletId]);
+    }
+    if (c.status === 'PENDING_APPROVAL') {
+      await gql('adminA', `mutation($id:ID!){ approveLifecycleChange(id:$id, note:"ok"){ id } }`, { id: String(c.id) });
+    }
+    await until('transfer to C COMPLETED', async () => {
+      const [x] = await sql(`SELECT status, failure FROM "LifecycleChanges" WHERE id=$1`, [c.id]);
+      if (/FAIL/.test(x.status)) throw new Error(`${x.status} ${JSON.stringify(x.failure)}`);
+      return x.status === 'COMPLETED';
+    });
+
+    // the allowlist went first, then the transfer; step 9's receiver (B, a holder) needed none
+    [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE id=$1`, [c.id]);
+    assert.ok(c.allowlistIntentId && c.allowlistedAt, 'no allowlist step');
+    const reqs = await sql(`SELECT "referenceId", "cmtatAction", status, "createdAt" FROM "VaultRequests" WHERE "referenceId" IN ($1, $2) ORDER BY "createdAt"`,
+      [`dq-xfer-${c.id}-al`, `dq-xfer-${c.id}`]);
+    assert.deepEqual(reqs.map((r) => `${r.cmtatAction} ${r.status}`), ['SET_ALLOWLIST COMPLETED', 'BURN_AND_MINT COMPLETED']);
+    const [first] = await sql(`SELECT id, "allowlistIntentId" FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' ORDER BY id LIMIT 1`, [state.bond]);
+    assert.equal(first.allowlistIntentId, null, 'step 9 should not have needed the allowlist');
+    const ms = await L.mockState();
+    const after = holdersOf(ms, state.cmtatTokenId).find((h) => (h.key ?? `w:${h.walletId}`) === `w:${custodyC.walletId}`);
+    assert.ok(after?.allowlisted, 'C is not on the allowlist in the mock');
+    return `${reqs.map((r) => r.referenceId + ' ' + r.cmtatAction).join(' → ')}; register and mock: ${await compareHoldings(ms)}`;
   });
 
   // ------------------------------------------------------------------ 10. maturity
