@@ -16,11 +16,11 @@ E2E_BOND_PROFILE=hk-green-2023 ./run.sh
 set -a; . ../../../mockserver/.env.chain; set +a; E2E_BOND_PROFILE=hk-green-2023 ./run.sh --no-build   # 上鏈模式
 ```
 
-全部通過時印出 `15/15 steps passed`，結束碼為 0；任何一步失敗就停在那一步，結束碼為 1。建置約 3 分鐘，流程本身約 35 秒。
+全部通過時印出 `16/16 steps passed`，結束碼為 0；任何一步失敗就停在那一步，結束碼為 1。建置約 3 分鐘，流程本身約 35 秒。
 
 ## 跑了什麼
 
-每一步都以實際操作的人呼叫 GraphQL（發行方、兩位投資人、兩位 admin）。腳本主要讀資料庫來等非同步步驟完成。入金由 mockserver 的 `/mock/deposits` 模擬偵測（不驗簽的控制端點，等同 Aegis 偵測到鏈上入金並發 `DEPOSIT_DETECTED`）。直接改資料的只有兩處：第 1 步設定兩位 admin 的密碼並清掉「要改密碼」的旗標（`Accounts.password`、`shouldChangePassword`），第 10 步把到期日改成今天。
+每一步都以實際操作的人呼叫 GraphQL（發行方、兩位投資人、兩位 admin）。腳本主要讀資料庫來等非同步步驟完成。入金由 mockserver 的 `/mock/deposits` 模擬偵測（不驗簽的控制端點，等同 Aegis 偵測到鏈上入金並發 `DEPOSIT_DETECTED`）。直接改資料的只有三處：第 1 步設定兩位 admin 的密碼並清掉「要改密碼」的旗標（`Accounts.password`、`shouldChangePassword`），第 9a 步把本債券名冊紀錄的時間往前移一天（名冊表有 insert only 觸發器，只在同一個交易裡暫停後立即恢復），第 10 步把到期日改成今天。
 
 | # | 步驟 | 送到 mockserver 的請求 |
 |---|---|---|
@@ -36,6 +36,7 @@ set -a; . ../../../mockserver/.env.chain; set +a; E2E_BOND_PROFILE=hk-green-2023
 | 8 | admin 確認兩筆款項 → 交割發行，債券 ISSUED | `BATCH_MINT` |
 | 8a | 入金申報：外部轉入本債券的 CMTAT 代幣 → 等 admin 決定 → admin 忽略，名冊與帳本不變 | `/mock/deposits` × 1 |
 | 9 | 投資人 A 轉讓給 B（`e2e` 100 單位；`hk-green-2023` 10,000,000 單位）→ admin 核准 | `BURN_AND_MINT` |
+| 9a | 票息：以昨天為記錄日拍持有人快照（今天被拒）→ admin 依快照記錄票息（面額 × 利率，少給一位、未來付款日、重複記錄都被拒）→ 兩位投資人各只看到自己的一行 | — |
 | 10 | 到期日改成今天 → listener 排程把債券轉成 MATURED | — |
 | 11 | admin 確認每位持有人的本金付款 → 贖回，債券 REDEEMED | `BATCH_BURN` |
 | 12 | admin 對帳，持有人名冊與 mockserver 的帳本一致 | 持有人、代幣查詢 |

@@ -452,6 +452,66 @@ async function main() {
     return `register and mock: ${await compareHoldings(ms)}`;
   });
 
+  // ------------------------------------------------------------------ 9a. coupon
+  await step(`9a 票息：拍記錄日快照（時間捷徑：名冊提前一天）→ admin 記錄 ${P.couponPercent}% 票息 → 投資人只看到自己的一筆`, async () => {
+    const TAKE = `mutation($a:ID!,$d:String!){ takeHoldingSnapshot(assetId:$a, recordDate:$d){ id recordDate totalUnits holderCount } }`;
+    const RECORD = `mutation($i:CouponPaymentInput!){ recordCouponPayment(input:$i){ assetId } }`;
+    const lifecycle = async () => (await gql('adminA', `query($a:ID!){ bondLifecycle(assetId:$a){
+      coupons { id recordDate paymentDate currency totalAmount lines { walletId units amount } }
+      snapshots { id recordDate totalUnits couponPaymentId } } }`, { a: state.bond })).bondLifecycle;
+    const recordDate = today(-1); // a record date has to be over (Hong Kong)
+
+    // the snapshot: today is refused; yesterday's holds the current positions once the register is moved back a day
+    let lc = await lifecycle();
+    let snap = (lc.snapshots ?? []).find((x) => x.recordDate === recordDate);
+    if (!snap) {
+      await assert.rejects(gql('adminA', TAKE, { a: state.bond, d: today(0) }), /before today/);
+      // the register is insert only (trigger): lift it for this one update, in one transaction
+      await sql(`BEGIN;
+        ALTER TABLE "RegisterEntries" DISABLE TRIGGER "TRG_RegisterEntries_insert_only";
+        UPDATE "RegisterEntries" SET "createdAt" = "createdAt" - interval '1 day' WHERE "assetId" = ${Number(state.bond)};
+        ALTER TABLE "RegisterEntries" ENABLE TRIGGER "TRG_RegisterEntries_insert_only";
+        COMMIT;`);
+      snap = (await gql('adminA', TAKE, { a: state.bond, d: recordDate })).takeHoldingSnapshot;
+    }
+    const { holdingSnapshot } = await gql('adminA', `query($id:ID!){ holdingSnapshot(id:$id){ totalUnits holderCount lines { walletId units } } }`, { id: snap.id });
+    const register = await sql(`SELECT "walletId", SUM(units)::text u FROM "RegisterEntries" WHERE "assetId"=$1 GROUP BY 1 HAVING SUM(units)<>0`, [state.bond]);
+    assert.deepEqual(
+      holdingSnapshot.lines.map((l) => `${l.walletId}=${l.units}`).sort(),
+      register.map((r) => `${r.walletId}=${r.u}`).sort(), 'snapshot and register differ');
+
+    // the coupon: face value × rate, in cents
+    const bp = BigInt(Math.round(Number(P.couponPercent) * 100)); // basis points
+    const money = (cents) => `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+    const amountOf = (units) => (BigInt(units) * BigInt(P.unitNominal) * bp) / 100n;
+    const lines = holdingSnapshot.lines.map((l) => ({ walletId: l.walletId, amount: money(amountOf(l.units)) }));
+    const expectedTotal = money(holdingSnapshot.lines.reduce((sum, l) => sum + amountOf(l.units), 0n));
+    const input = (ls) => ({ assetId: state.bond, snapshotId: snap.id, paymentDate: today(0), currency: P.currency,
+      paymentReference: `CPN-${RUN}`, note: `e2e ${P.couponPercent}% coupon`, lines: ls });
+    lc = await lifecycle();
+    if (!(lc.coupons ?? []).length) {
+      await assert.rejects(gql('adminA', RECORD, { i: input(lines.slice(1)) }), /an amount is required/);
+      await assert.rejects(gql('adminA', RECORD, { i: { ...input(lines), paymentDate: today(1) } }), /future/i);
+      await gql('adminA', RECORD, { i: input(lines) });
+      lc = await lifecycle();
+    }
+    const [coupon] = lc.coupons;
+    assert.equal(coupon.totalAmount, expectedTotal);
+    assert.equal(coupon.currency, P.currency);
+    assert.equal(coupon.recordDate, recordDate);
+    assert.equal((lc.snapshots ?? []).find((x) => x.id === snap.id)?.couponPaymentId, coupon.id);
+    await assert.rejects(gql('adminA', RECORD, { i: input(lines) }), /already recorded/);
+
+    // each investor sees only its own line
+    for (const who of ['inv1', 'inv2']) {
+      const mine = (await gql(who, `{ myBondLifecycle { coupons { totalAmount lines { walletId amount } } } }`)).myBondLifecycle.coupons;
+      assert.equal(mine.length, 1, `${who} coupons`);
+      assert.equal(mine[0].lines.length, 1, `${who} sees other holders`);
+      assert.equal(mine[0].lines[0].amount, lines.find((l) => l.walletId === mine[0].lines[0].walletId).amount);
+    }
+    return `snapshot ${recordDate} ${holdingSnapshot.holderCount} holders ${holdingSnapshot.totalUnits} units; coupon ${coupon.totalAmount} ${coupon.currency} (${lines.map((l) => l.amount).join(' + ')})`;
+  });
+
   // ------------------------------------------------------------------ 10. maturity
   await step('10 到期：到期日改成今天（時間捷徑）→ listener 排程把債券轉成 MATURED', async () => {
     if ((await bondStatus()) === 'ISSUED') {
