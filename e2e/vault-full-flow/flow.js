@@ -10,6 +10,33 @@ const PW = 'E2e-Passw0rd!';
 const RUN = state.run ?? (state.run = String(Date.now()).slice(-6));
 save();
 
+/**
+ * 債券參數組（E2E_BOND_PROFILE）。預設 e2e 為原本的測試債券。
+ * hk-green-2023 依香港特區政府 2023 年 2 月首批代幣化綠色債券的公開條款：HK$8 億、一年期、票面利率 4.05%、港元計價。
+ * 名稱與發行人都標成測試資料，不冒用實際發行人；ISIN 為測試用編號。
+ */
+const PROFILES = {
+  e2e: {
+    issuerName: `Issuer ${RUN}`, tokenName: `E2E Note ${RUN}`, tokenSymbol: `E2E${RUN}`, tokenIdentifier: `E2E-NOTE-${RUN}`,
+    termsName: 'E2E Note Terms', onChainInformation: 'End-to-end test note', isinBody: `XS${RUN}000`,
+    currency: 'USD', issueSize: '1000000', unitNominal: '1', couponPercent: '5', tenorDays: 30,
+    minSubscriptionUnits: '100', subscriptions: ['600000', '400000'], transferUnits: '100',
+  },
+  'hk-green-2023': {
+    issuerName: `E2E Test Issuer ${RUN} (HKSAR green bond profile)`,
+    tokenName: `TEST HK Tokenised Green Bond ${RUN}`, tokenSymbol: `TGB${RUN}`, tokenIdentifier: `TEST-HKGB-2023-${RUN}`,
+    termsName: 'Test Tokenised Green Bond Terms (HK 2023 profile)',
+    onChainInformation: 'TEST ONLY - parameters modelled on the HK$800m one-year 4.05% tokenised green bond (Feb 2023); not a real security',
+    isinBody: `HK${RUN}000`,
+    currency: 'HKD', issueSize: '800000000', unitNominal: '1', couponPercent: '4.05', tenorDays: 365,
+    minSubscriptionUnits: '100000', subscriptions: ['500000000', '300000000'], transferUnits: '10000000',
+  },
+};
+const PROFILE_NAME = process.env.E2E_BOND_PROFILE || 'e2e';
+const P = PROFILES[PROFILE_NAME];
+if (!P) throw new Error(`unknown E2E_BOND_PROFILE ${PROFILE_NAME}; one of ${Object.keys(PROFILES).join(', ')}`);
+console.log(`bond profile: ${PROFILE_NAME} (${P.tokenName}, ${P.issueSize} ${P.currency}, ${P.couponPercent}%, ${P.tenorDays} days)`);
+
 const signInAdmin = (who, email) =>
   gql(who, `mutation($e:String!,$p:String!){ signInAdmin(email:$e, password:$p){ __typename } }`, { e: email, p: PW });
 const signInCustomer = (who, email) =>
@@ -130,13 +157,14 @@ async function main() {
     if (!state.bond) {
       const pdf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
       const termsFileId = await L.upload('issuer', 'e2e-terms.pdf', pdf);
+      state.profile = PROFILE_NAME; save();
       const r = await gql('issuer', `mutation($i:CreateBondInput!){ createBondAsset(input:$i){ id } }`, {
         i: {
-          tokenName: `E2E Note ${RUN}`, tokenSymbol: `E2E${RUN}`, decimals: 0,
-          tokenIdentifier: `E2E-NOTE-${RUN}`, termsName: 'E2E Note Terms', termsFileId,
-          onChainInformation: 'End-to-end test note', isin: isin(`XS${RUN}000`),
-          issuer: `Issuer ${RUN}`, issueSize: { value: '1000000', currency: 'USD' },
-          issueDate: today(0), repaymentDate: today(30), fixedInterestRate: '5',
+          tokenName: P.tokenName, tokenSymbol: P.tokenSymbol, decimals: 0,
+          tokenIdentifier: P.tokenIdentifier, termsName: P.termsName, termsFileId,
+          onChainInformation: P.onChainInformation, isin: isin(P.isinBody),
+          issuer: P.issuerName, issueSize: { value: P.issueSize, currency: P.currency },
+          issueDate: today(0), repaymentDate: today(P.tenorDays), fixedInterestRate: P.couponPercent,
           minDenomination: '1', additionalAttributes: [],
         },
       });
@@ -186,8 +214,8 @@ async function main() {
       const end = new Date(Date.now() + 864e5).toISOString();
       await gql('issuer', `mutation($a:ID!,$i:OfferingTermsInputDto!){ saveBondOfferingTerms(assetId:$a, input:$i){ id } }`, {
         a: state.bond,
-        i: { subscriptionStartAt: start, subscriptionEndAt: end, settlementDate: today(3), minSubscriptionUnits: '100',
-             incrementUnits: '1', maxIssueUnits: '1000000', unitNominal: '1', currency: 'USD', issuePricePercent: '100' },
+        i: { subscriptionStartAt: start, subscriptionEndAt: end, settlementDate: today(3), minSubscriptionUnits: P.minSubscriptionUnits,
+             incrementUnits: '1', maxIssueUnits: P.issueSize, unitNominal: P.unitNominal, currency: P.currency, issuePricePercent: '100' },
       });
       await gql('issuer', `mutation($a:ID!){ scheduleBondOffering(assetId:$a){ id } }`, { a: state.bond });
       [o] = await sql(`SELECT * FROM "Offerings" WHERE "assetId"=$1`, [state.bond]);
@@ -196,8 +224,8 @@ async function main() {
     await until('offering OPEN', async () => (await sql(`SELECT status FROM "Offerings" WHERE id=$1`, [o.id]))[0].status !== 'SCHEDULED');
     const subs = await sql(`SELECT * FROM "Subscriptions" WHERE "offeringId"=$1 AND status<>'CANCELLED'`, [o.id]);
     if (subs.length === 0) {
-      await gql('inv1', `mutation($o:ID!){ subscribeToBondOffering(offeringId:$o, units:"600000"){ id } }`, { o: o.id });
-      await gql('inv2', `mutation($o:ID!){ subscribeToBondOffering(offeringId:$o, units:"400000"){ id } }`, { o: o.id });
+      await gql('inv1', `mutation($o:ID!,$u:String!){ subscribeToBondOffering(offeringId:$o, units:$u){ id } }`, { o: o.id, u: P.subscriptions[0] });
+      await gql('inv2', `mutation($o:ID!,$u:String!){ subscribeToBondOffering(offeringId:$o, units:$u){ id } }`, { o: o.id, u: P.subscriptions[1] });
     }
     if ((await sql(`SELECT status FROM "Offerings" WHERE id=$1`, [o.id]))[0].status === 'OPEN') {
       await gql('issuer', `mutation($a:ID!){ closeBondOffering(assetId:$a){ id } }`, { a: state.bond });
@@ -236,7 +264,7 @@ async function main() {
     for (const a of allocations) {
       if (a.confirmedAt) continue;
       await gql('adminA', `mutation($a:ID!,$i:AllocationPaymentInputDto!){ confirmAllocationPayment(allocationId:$a, input:$i){ id } }`, {
-        a: String(a.id), i: { amountReceived: String(a.units), receivedOn: today(0), paymentReference: `PAY-${a.id}` },
+        a: String(a.id), i: { amountReceived: String(BigInt(a.units) * BigInt(P.unitNominal)), receivedOn: today(0), paymentReference: `PAY-${a.id}` },
       });
     }
     if ((await bondStatus()) !== 'ISSUED') {
@@ -250,11 +278,11 @@ async function main() {
   });
 
   // ------------------------------------------------------------------ 9. transfer
-  await step('9 投資人 A 轉讓 100 單位給投資人 B → admin 核准 → BURN_AND_MINT', async () => {
+  await step(`9 投資人 A 轉讓 ${P.transferUnits} 單位給投資人 B → admin 核准 → BURN_AND_MINT`, async () => {
     let [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' ORDER BY id DESC LIMIT 1`, [state.bond]);
     if (!c) {
-      await gql('inv1', `mutation($a:ID!,$to:String!){ requestBondTransfer(assetId:$a, toRegistrationNo:$to, units:"100", reason:"e2e transfer"){ id } }`, {
-        a: state.bond, to: `INC-INVB${RUN}`,
+      await gql('inv1', `mutation($a:ID!,$to:String!,$u:String!){ requestBondTransfer(assetId:$a, toRegistrationNo:$to, units:$u, reason:"e2e transfer"){ id } }`, {
+        a: state.bond, to: `INC-INVB${RUN}`, u: P.transferUnits,
       });
       [c] = await sql(`SELECT * FROM "LifecycleChanges" WHERE "assetId"=$1 AND kind='TRANSFER' ORDER BY id DESC LIMIT 1`, [state.bond]);
     }
@@ -288,7 +316,7 @@ async function main() {
       const [done] = await sql(`SELECT id FROM "Redemptions" WHERE "assetId"=$1 AND "walletId"=$2`, [state.bond, h.walletId]);
       if (done) continue;
       await gql('adminA', `mutation($i:RedemptionPaymentInput!){ confirmRedemptionPayment(input:$i){ id } }`, {
-        i: { assetId: state.bond, walletId: h.walletId, amountPaid: h.u, currency: 'USD', paidOn: today(0), paymentReference: `RED-${h.walletId.slice(0, 8)}` },
+        i: { assetId: state.bond, walletId: h.walletId, amountPaid: String(BigInt(h.u) * BigInt(P.unitNominal)), currency: P.currency, paidOn: today(0), paymentReference: `RED-${h.walletId.slice(0, 8)}` },
       });
     }
     if ((await bondStatus()) !== 'REDEEMED') {

@@ -9,6 +9,13 @@ cd dacc_chainfusion_docs/e2e/vault-full-flow
 ./run.sh --keep-running  # 跑完不停，方便接著用 admin、app 或 GraphQL 查看資料（啟動途中失敗時仍會停掉）
 ```
 
+債券參數可用 `E2E_BOND_PROFILE` 選擇：`e2e`（預設，USD 1,000,000、5%、30 天）或 `hk-green-2023`（依香港特區政府 2023 年首批代幣化綠色債券的條款：HKD 800,000,000、4.05%、一年期；名稱與發行人標為測試資料）。mockserver 開啟上鏈模式時（`MOCK_CHAIN_MODE=conflux-testnet` 與 `MOCK_CHAIN_PRIVATE_KEY`，見 mockserver README），CMTAT 的交易會真的送到 Conflux eSpace testnet；這兩個變數從 `run.sh` 的環境直接傳給 mockserver。測試結果見 [`digiquick-e2e-hk-green-bond-test-report.html`](../../digiquick-e2e-hk-green-bond-test-report.html)。
+
+```bash
+E2E_BOND_PROFILE=hk-green-2023 ./run.sh
+set -a; . ../../../mockserver/.env.chain; set +a; E2E_BOND_PROFILE=hk-green-2023 ./run.sh --no-build   # 上鏈模式
+```
+
 全部通過時印出 `12/12 steps passed`，結束碼為 0；任何一步失敗就停在那一步，結束碼為 1。建置約 3 分鐘，流程本身約 35 秒。
 
 ## 跑了什麼

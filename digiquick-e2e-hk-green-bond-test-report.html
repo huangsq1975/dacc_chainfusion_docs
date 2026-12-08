@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick × 冷錢包 mockserver 端到端測試報告：香港代幣化綠色債券案例</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ok { color: var(--ok); font-weight: 600; white-space: nowrap; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 18px 0; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; background: var(--soft); }
+  .tile .k { color: var(--muted); font-size: 12.5px; }
+  .tile .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .tile .v.ok { color: var(--ok); }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .pass { border-left: 4px solid var(--ok); background: var(--ok-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .flow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0; font-size: 13px; }
+  .flow span { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; background: var(--soft); }
+  .flow b { color: var(--muted); font-weight: 400; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick × 冷錢包 mockserver 端到端測試報告<br>案例：香港代幣化綠色債券（2023）</h1>
+<p class="meta">測試日期 2026-12-08（HKT 09:20–09:31）· 測試環境：本機 · 鏈：Conflux eSpace testnet（chainId 71）</p>
+
+<div class="pass"><strong>結論：通過。</strong>DigiQuick 從用戶註冊、KYC、冷錢包開戶、債券審核、CMTAT 部署、募集、配售、交割發行、轉讓、到期到贖回回收，12 個步驟在兩種模式下都全部通過。其中一次 CMTAT 的 11 筆交易真的上了 Conflux eSpace testnet：全部成功，鏈上的 Transfer 紀錄與 DigiQuick 的持有人名冊逐筆一致，贖回後總量歸零，對帳結果 MATCHED。</div>
+
+<div class="tiles">
+  <div class="tile"><div class="k">模擬模式</div><div class="v ok">12 / 12</div></div>
+  <div class="tile"><div class="k">上鏈模式（Conflux testnet）</div><div class="v ok">12 / 12</div></div>
+  <div class="tile"><div class="k">送到冷錢包的請求</div><div class="v">20 筆全部 COMPLETED</div></div>
+  <div class="tile"><div class="k">鏈上交易</div><div class="v">11 筆全部成功</div></div>
+  <div class="tile"><div class="k">發行量（贖回後）</div><div class="v">800,000,000 → 0</div></div>
+  <div class="tile"><div class="k">testnet gas</div><div class="v">0.257 CFX</div></div>
+</div>
+
+<h2>1. 測試範圍</h2>
+<div class="flow">
+  <span>① admin 登入</span><b>→</b><span>② 用戶註冊、驗證 email</span><b>→</b><span>③ KYC → 冷錢包開戶</span><b>→</b>
+  <span>④ 建立債券、兩位 admin 核准</span><b>→</b><span>⑤ CMTAT 部署與六個角色</span><b>→</b><span>⑥ 募集、認購</span><b>→</b>
+  <span>⑦ 配售 → allowlist</span><b>→</b><span>⑧ 確認款項 → mint（發行）</span><b>→</b><span>⑨ 轉讓</span><b>→</b>
+  <span>⑩ 到期</span><b>→</b><span>⑪ 確認本金 → burn（回收）</span><b>→</b><span>⑫ 對帳</span>
+</div>
+<p>用 <code>dacc_chainfusion_docs/e2e/vault-full-flow</code> 的端到端腳本執行。每一步都以實際操作的角色（發行方、兩位投資人、兩位 admin）呼叫 DigiQuick 的 GraphQL，DigiQuick 再以簽章的 Open API 請求呼叫 mockserver（模擬 Aegis 冷錢包）。非同步步驟以讀資料庫等待完成。</p>
+<p>跑兩次，DigiQuick 的程式與流程完全相同，差別只在 mockserver：</p>
+<div class="table-wrap"><table>
+  <tr><th>模式</th><th>mockserver 設定</th><th>CMTAT 合約與交易</th></tr>
+  <tr><td>A. 模擬模式</td><td>預設（<code>MOCK_CHAIN_MODE=off</code>）</td><td>合約地址、txHash 由 mockserver 隨機產生，餘額只記在記憶體</td></tr>
+  <tr><td>B. 上鏈模式</td><td><code>MOCK_CHAIN_MODE=conflux-testnet</code>（mockserver PR #4）</td><td>部署、角色、allowlist、mint、轉讓、burn 都送到 Conflux eSpace testnet，回應與 webhook 帶真的合約地址與 txHash</td></tr>
+</table></div>
+
+<h2>2. 測試案例：香港代幣化綠色債券</h2>
+<p>香港特區政府在 2023 年 2 月，於政府綠色債券計劃下發行全球首批由政府發行的代幣化綠色債券。本測試用它的公開條款作為債券參數：</p>
+<div class="table-wrap"><table>
+  <tr><th>項目</th><th>實際發行（公開資料）</th><th>本次測試的值</th></tr>
+  <tr><td>發行規模</td><td>HK$800,000,000</td><td><code>issueSize</code> 800,000,000 HKD；募集上限 800,000,000 單位，每單位面值 HK$1，<code>decimals</code> 0</td></tr>
+  <tr><td>年期</td><td>一年</td><td>到期日設為發行日＋365 天；第 10 步以時間捷徑把到期日改成當天</td></tr>
+  <tr><td>票面利率</td><td>4.05%</td><td><code>fixedInterestRate</code> 4.05</td></tr>
+  <tr><td>幣別</td><td>港元</td><td>HKD（募集、款項確認、本金付款都用 HKD）</td></tr>
+  <tr><td>平台</td><td>Goldman Sachs GS DAP 代幣化平台；HKMA 的 CMU 負責清算交收</td><td>Aegis 冷錢包 Open API（mockserver），CMTAT v3.0.0 Allowlist，Conflux eSpace testnet</td></tr>
+  <tr><td>投資人</td><td>機構投資人，由四家牽頭銀行分銷</td><td>兩位機構投資人：A 認購 500,000,000、B 認購 300,000,000，全額配售</td></tr>
+  <tr><td>名稱、發行人、ISIN</td><td>—</td><td>全部標為測試資料：<code>TEST HK Tokenised Green Bond 202724</code>／<code>TGB202724</code>／<code>TEST-HKGB-2023-202724</code>；ISIN <code>HK2027240004</code> 為測試編號；鏈上 <code>information</code> 註明 “TEST ONLY … not a real security”</td></tr>
+</table></div>
+<div class="note">本測試只借用實際債券的金額、年期與利率，<strong>不代表</strong>香港特區政府、HKMA 或任何牽頭銀行，鏈上的代幣也不是真的證券。實際發行的清算、票息支付等安排不在本系統的範圍內。</div>
+<p class="meta">資料來源：<a href="https://www.hkma.gov.hk/eng/news-and-media/press-releases/2023/02/20230216-3/">HKMA 新聞稿 2023-02-16〈HKSAR Government’s Inaugural Tokenised Green Bond Offering〉</a>、<a href="https://www.info.gov.hk/gia/general/202302/16/P2023021600466.htm">政府新聞公報 2023-02-16</a>、<a href="https://www.ashurst.com/en/news-and-insights/news-deals-and-awards/ashurst-advises-goldman-sachs-on-the-worlds-first-tokenised-green-bond-issued-by-a-government">Ashurst</a>。</p>
+
+<h2>3. 受測版本與環境</h2>
+<div class="table-wrap"><table>
+  <tr><th>元件</th><th>版本</th><th>說明</th></tr>
+  <tr><td>digiquick-api（main＋listener）</td><td><code>7a1077a</code>（與 <code>origin/v2/develop</code> <code>7833dae</code> 的程式碼完全相同）</td><td>含 M1–M11、外部地址、入金申報；Node 16.20.2，<code>yarn build main</code>／<code>yarn build listener</code></td></tr>
+  <tr><td>mockserver</td><td><code>0b0517f</code>（分支 <code>feature/chain-conflux-testnet</code>，PR #4，尚未合併）</td><td>實作串接指南 v0.11 的 Dev 聯測契約；Node 18.20.8</td></tr>
+  <tr><td>e2e 腳本</td><td>本次新增 <code>E2E_BOND_PROFILE=hk-green-2023</code> 參數組</td><td>預設參數組 <code>e2e</code> 與原本相同</td></tr>
+  <tr><td>資料庫</td><td>PostgreSQL 13（本機 Docker）</td><td>每次執行重建 <code>digiquick_e2e_full</code>，main 啟動時跑完所有 migration</td></tr>
+  <tr><td>合約</td><td>CMTAT v3.0.0 <code>CMTATStandaloneAllowlist</code></td><td>solc 0.8.30、optimizer 200、evm paris</td></tr>
+  <tr><td>鏈</td><td>Conflux eSpace testnet，RPC <code>evmtestnet.confluxrpc.com</code></td><td>簽署者（部署者兼合約 admin）<code>0xaE7b3c422581eD0F76dCC3d9b95EE06046e25D7d</code></td></tr>
+</table></div>
+<p>對外服務都已隔離：email 由 <code>no-mail.js</code> 攔截並寫入檔案（第 2 步從中取得驗證連結）；CoinMarketCap、Pinata 金鑰覆寫成無效值；冷錢包只連本機 mockserver。</p>
+
+<h2>4. 各步驟結果</h2>
+<div class="table-wrap"><table>
+  <tr><th>#</th><th>步驟（操作者）</th><th>送到冷錢包的請求</th><th class="num">A 模擬</th><th class="num">B 上鏈</th><th>B 的結果摘要</th></tr>
+  <tr><td>1</td><td>兩位 admin 登入（super admin、新增的第二位）</td><td>—</td><td class="num">0.4 s</td><td class="num">0.4 s</td><td class="ok">PASS</td></tr>
+  <tr><td>2</td><td>發行方、投資人 A、投資人 B 註冊，用驗證信連結驗證 email</td><td>—</td><td class="num">3.6 s</td><td class="num">3.6 s</td><td><span class="ok">PASS</span> 三家公司，註冊地 HK</td></tr>
+  <tr><td>3</td><td>admin 審核 KYC、核准發行方的 BOND 資格、核准兩位投資人為機構投資人 → 自動冷錢包開戶</td><td><code>client-requests</code> ×3、<code>wallets</code> ×6</td><td class="num">6.0 s</td><td class="num">5.9 s</td><td><span class="ok">PASS</span> 發行方 admin、maker、custodian、發行持有四個錢包；兩位投資人各一個託管錢包；<code>vaultOnboardingStatus</code> 全部 COMPLETED</td></tr>
+  <tr><td>4</td><td>admin 設定費率 → 發行方建立債券並上傳條款 PDF → 兩位 admin 核准 → 發行方鎖定費用並確認</td><td>—</td><td class="num">1.0 s</td><td class="num">1.0 s</td><td><span class="ok">PASS</span> <code>issuanceChannel = VAULT_CMTAT</code>，HKD 800,000,000，4.05%</td></tr>
+  <tr><td>5</td><td>DigiQuick 自動設定 CMTAT：上傳條款 → 部署 → 六個角色 → 鏈上確認 READY</td><td>條款上傳、<code>deployments</code>、<code>GRANT_ROLE</code> ×6</td><td class="num">6.0 s</td><td class="num">117.4 s</td><td><span class="ok">PASS</span> 合約 <code>0x59CAffC6…DC0DD3b2b</code>；MINTER、BURNER → maker；ALLOWLIST、PAUSER、ENFORCER、ERC20ENFORCER → custodian</td></tr>
+  <tr><td>6</td><td>發行方設定募集條款並排程 → 排程開放 → 兩位投資人認購 → 發行方提前截止</td><td>—</td><td class="num">6.3 s</td><td class="num">9.5 s</td><td><span class="ok">PASS</span> A 認購 500,000,000、B 認購 300,000,000，募集 CLOSED</td></tr>
+  <tr><td>7</td><td>發行方配售並送審 → 第二位 admin 核准 → allowlist</td><td><code>BATCH_SET_ALLOWLIST</code></td><td class="num">1.7 s</td><td class="num">16.9 s</td><td><span class="ok">PASS</span> 兩位投資人的託管錢包加入 allowlist</td></tr>
+  <tr><td>8</td><td>admin 確認兩筆款項（HKD）→ 交割發行 → 債券 ISSUED</td><td><code>BATCH_MINT</code></td><td class="num">1.5 s</td><td class="num">20.7 s</td><td><span class="ok">PASS</span> 名冊與冷錢包帳本一致：A 500,000,000、B 300,000,000</td></tr>
+  <tr><td>9</td><td>投資人 A 申請轉讓 10,000,000 單位給 B → admin 核准</td><td><code>BURN_AND_MINT</code></td><td class="num">1.4 s</td><td class="num">15.4 s</td><td><span class="ok">PASS</span> A 490,000,000、B 310,000,000</td></tr>
+  <tr><td>10</td><td>到期：到期日改成今天（時間捷徑）→ listener 排程轉成 MATURED</td><td>—</td><td class="num">5.0 s</td><td class="num">2.0 s</td><td><span class="ok">PASS</span> MATURED</td></tr>
+  <tr><td>11</td><td>admin 逐一確認持有人的本金付款（HKD）→ 贖回 burn → 債券 REDEEMED</td><td><code>BATCH_BURN</code></td><td class="num">1.4 s</td><td class="num">19.4 s</td><td><span class="ok">PASS</span> 名冊全部歸零，冷錢包總量 0</td></tr>
+  <tr><td>12</td><td>admin 對帳：DigiQuick 名冊 vs 冷錢包帳本與鏈上</td><td>持有人、代幣查詢</td><td class="num">0.1 s</td><td class="num">0.2 s</td><td><span class="ok">PASS</span> MATCHED，名冊 0、鏈上總量 0、差異 0</td></tr>
+  <tr><th colspan="3">合計</th><th class="num">34.4 s</th><th class="num">212.4 s</th><th>兩次都 12/12，未處理的例外 0</th></tr>
+</table></div>
+
+<h3>送到冷錢包的請求（兩次相同）</h3>
+<div class="table-wrap"><table>
+  <tr><th>operationType</th><th>cmtatAction</th><th class="num">筆數</th><th>狀態</th></tr>
+  <tr><td>CLIENT_REQUEST</td><td>—</td><td class="num">3</td><td class="ok">COMPLETED</td></tr>
+  <tr><td>WALLET_CREATE</td><td>—</td><td class="num">6</td><td class="ok">COMPLETED</td></tr>
+  <tr><td>CMTAT_DEPLOY</td><td>—</td><td class="num">1</td><td class="ok">COMPLETED</td></tr>
+  <tr><td>CMTAT_CALL</td><td>GRANT_ROLE</td><td class="num">6</td><td class="ok">COMPLETED</td></tr>
+  <tr><td>CMTAT_CALL</td><td>BATCH_SET_ALLOWLIST</td><td class="num">1</td><td class="ok">COMPLETED</td></tr>
+  <tr><td>CMTAT_CALL</td><td>BATCH_MINT</td><td class="num">1</td><td class="ok">COMPLETED</td></tr>
+  <tr><td>CMTAT_CALL</td><td>BURN_AND_MINT</td><td class="num">1</td><td class="ok">COMPLETED</td></tr>
+  <tr><td>CMTAT_CALL</td><td>BATCH_BURN</td><td class="num">1</td><td class="ok">COMPLETED</td></tr>
+</table></div>
+
+<h2>5. 鏈上紀錄（B 上鏈模式）</h2>
+<p>合約 <a href="https://evmtestnet.confluxscan.org/address/0x59CAffC6E3BA11837Ed9848762E73BDFC0DD3b2b"><code>0x59CAffC6E3BA11837Ed9848762E73BDFC0DD3b2b</code></a>。每筆交易都直接用 RPC 讀 receipt 確認 status = 1，並解析合約事件。DigiQuick 的 <code>VaultRequests.result.txHash</code> 與下表逐筆相同。</p>
+<div class="table-wrap"><table>
+  <tr><th>步驟</th><th>referenceId（DigiQuick）</th><th>內容</th><th class="num">區塊</th><th>txHash</th><th>合約事件</th><th class="num">gas（CFX）</th><th>結果</th></tr>
+<tr><td>5</td><td><code>dq-cmtat-1-a1-deploy</code></td><td>部署 CMTAT（CMTATStandaloneAllowlist）</td><td class=num>270338675</td><td><a href="https://evmtestnet.confluxscan.org/tx/0x0b7cdf8a618f0a35bb9c1ad3f325b5aa6e5e7a54d8c2e687efad14505775e468"><code>0x0b7cdf8a…75e468</code></a></td><td>RoleGranted、TokenId、Term、Information、Initialized</td><td class=num>0.2327</td><td class=ok>成功</td></tr>
+<tr><td>5</td><td><code>dq-cmtat-1-a1-grant-minter</code></td><td>GRANT_ROLE MINTER → maker</td><td class=num>270338690</td><td><a href="https://evmtestnet.confluxscan.org/tx/0xe993ad7c00c63aaee16d887f0be5dd83da1a75c05da28e31b6a16ff3795fe47f"><code>0xe993ad7c…5fe47f</code></a></td><td>RoleGranted</td><td class=num>0.0019</td><td class=ok>成功</td></tr>
+<tr><td>5</td><td><code>dq-cmtat-1-a1-grant-burner</code></td><td>GRANT_ROLE BURNER → maker</td><td class=num>270338705</td><td><a href="https://evmtestnet.confluxscan.org/tx/0xbe383e98b3cd37f86154c23c24d7abd0e82a17d2768d2c40dcd30e614e37bfbb"><code>0xbe383e98…37bfbb</code></a></td><td>RoleGranted</td><td class=num>0.0019</td><td class=ok>成功</td></tr>
+<tr><td>5</td><td><code>dq-cmtat-1-a1-grant-allowlist</code></td><td>GRANT_ROLE ALLOWLIST → custodian</td><td class=num>270338725</td><td><a href="https://evmtestnet.confluxscan.org/tx/0x0598299e577d718d4efe6e0e79b7d47748f7c66ab628a8332fc10f4d920b82fc"><code>0x0598299e…0b82fc</code></a></td><td>RoleGranted</td><td class=num>0.0020</td><td class=ok>成功</td></tr>
+<tr><td>5</td><td><code>dq-cmtat-1-a1-grant-pauser</code></td><td>GRANT_ROLE PAUSER → custodian</td><td class=num>270338740</td><td><a href="https://evmtestnet.confluxscan.org/tx/0x7eb0df8ef3128fc860a32fbc9de64227ab92092c3d6e89b7ffd2c6b33ba6f366"><code>0x7eb0df8e…a6f366</code></a></td><td>RoleGranted</td><td class=num>0.0020</td><td class=ok>成功</td></tr>
+<tr><td>5</td><td><code>dq-cmtat-1-a1-grant-enforcer</code></td><td>GRANT_ROLE ENFORCER → custodian</td><td class=num>270338760</td><td><a href="https://evmtestnet.confluxscan.org/tx/0x0eca964f1fd7a4619d086b5a4535eddca2f0937ef113ea66978abf6b9720ae41"><code>0x0eca964f…20ae41</code></a></td><td>RoleGranted</td><td class=num>0.0020</td><td class=ok>成功</td></tr>
+<tr><td>5</td><td><code>dq-cmtat-1-a1-grant-erc20enforcer</code></td><td>GRANT_ROLE ERC20ENFORCER → custodian</td><td class=num>270338775</td><td><a href="https://evmtestnet.confluxscan.org/tx/0xefbfd0f344ad57d1288b156b5c71a81d63cfe69521ea82a6955db651de63eb72"><code>0xefbfd0f3…63eb72</code></a></td><td>RoleGranted</td><td class=num>0.0020</td><td class=ok>成功</td></tr>
+<tr><td>7</td><td><code>dq-alloc-1-a1-allow-1</code></td><td>BATCH_SET_ALLOWLIST 兩位投資人託管錢包</td><td class=num>270338810</td><td><a href="https://evmtestnet.confluxscan.org/tx/0xb2bf1e6ebd8073c1325d4b07a9fc01870738b3b6622141e6906c594532b35497"><code>0xb2bf1e6e…b35497</code></a></td><td>AddressAddedToAllowlist</td><td class=num>0.0033</td><td class=ok>成功</td></tr>
+<tr><td>8</td><td><code>dq-mint-1</code></td><td>BATCH_MINT 500,000,000＋300,000,000</td><td class=num>270338830</td><td><a href="https://evmtestnet.confluxscan.org/tx/0xb202a5e604289d7de5bdd440e859c95545dfdb5b0d389965f54e41ac6653dd01"><code>0xb202a5e6…53dd01</code></a></td><td>Transfer、BatchMint</td><td class=num>0.0052</td><td class=ok>成功</td></tr>
+<tr><td>9</td><td><code>dq-xfer-1</code></td><td>BURN_AND_MINT 10,000,000（A → B）</td><td class=num>270338850</td><td><a href="https://evmtestnet.confluxscan.org/tx/0x44e515f456dc13e6e3ca7af419d868ecd75431a8e0815327ba19de2f7b102136"><code>0x44e515f4…102136</code></a></td><td>Transfer、Burn、Mint</td><td class=num>0.0021</td><td class=ok>成功</td></tr>
+<tr><td>11</td><td><code>dq-burn-1</code></td><td>BATCH_BURN 490,000,000＋310,000,000</td><td class=num>270338870</td><td><a href="https://evmtestnet.confluxscan.org/tx/0xf85f72e5d4653568c5d82cf368b6038df3b8c0d19c42bd92b0f2e5663ffda1b0"><code>0xf85f72e5…fda1b0</code></a></td><td>Transfer、BatchBurn</td><td class=num>0.0018</td><td class=ok>成功</td></tr>
+  <tr><th colspan="6">合計</th><th class="num">0.2569</th><th></th></tr>
+</table></div>
+
+<h3>直接讀鏈的結果</h3>
+<div class="table-wrap"><table>
+  <tr><th>項目</th><th>鏈上的值</th><th>與 DigiQuick 比對</th></tr>
+  <tr><td><code>name</code> / <code>symbol</code> / <code>decimals</code></td><td>TEST HK Tokenised Green Bond 202724 / TGB202724 / 0</td><td class="ok">一致</td></tr>
+  <tr><td><code>tokenId</code></td><td>TEST-HKGB-2023-202724</td><td class="ok">與債券的 <code>tokenIdentifier</code> 一致</td></tr>
+  <tr><td><code>terms</code></td><td>Test Tokenised Green Bond Terms (HK 2023 profile)，含條款 PDF 的 uri 與 SHA-256</td><td class="ok">一致</td></tr>
+  <tr><td><code>version</code></td><td>3.0.0</td><td class="ok">CMTAT v3.0.0</td></tr>
+  <tr><td>角色</td><td>maker（<code>0x8930f7a6…</code>）：MINTER、BURNER；custodian（<code>0xce93b8a5…</code>）：ALLOWLIST、PAUSER、ENFORCER、ERC20ENFORCER；兩者沒有對方組的角色</td><td class="ok">與 <code>CmtatTokens.roles</code>（v0.11 分工）一致</td></tr>
+  <tr><td>allowlist</td><td>投資人 A <code>0x2dfabfb6…</code>、投資人 B <code>0x609b3471…</code> 都是 true</td><td class="ok">一致</td></tr>
+  <tr><td><code>totalSupply</code>、兩位投資人餘額</td><td>0、0、0</td><td class="ok">與贖回後的名冊一致</td></tr>
+</table></div>
+
+<h3>持有人名冊與鏈上 Transfer 逐筆對照</h3>
+<div class="table-wrap"><table>
+  <tr><th>DigiQuick 名冊（RegisterEntries）</th><th class="num">單位</th><th>鏈上 Transfer 事件</th><th class="num">單位</th></tr>
+  <tr><td>#1 ISSUE 投資人 A</td><td class="num">+500,000,000</td><td>0x0 → A（<code>batchMint</code>）</td><td class="num">500,000,000</td></tr>
+  <tr><td>#2 ISSUE 投資人 B</td><td class="num">+300,000,000</td><td>0x0 → B（<code>batchMint</code>）</td><td class="num">300,000,000</td></tr>
+  <tr><td>#3 TRANSFER 投資人 A</td><td class="num">−10,000,000</td><td>A → 0x0（<code>burnAndMint</code>）</td><td class="num">10,000,000</td></tr>
+  <tr><td>#4 TRANSFER 投資人 B</td><td class="num">+10,000,000</td><td>0x0 → B（<code>burnAndMint</code>）</td><td class="num">10,000,000</td></tr>
+  <tr><td>#5 REDEEM 投資人 A</td><td class="num">−490,000,000</td><td>A → 0x0（<code>batchBurn</code>）</td><td class="num">490,000,000</td></tr>
+  <tr><td>#6 REDEEM 投資人 B</td><td class="num">−310,000,000</td><td>B → 0x0（<code>batchBurn</code>）</td><td class="num">310,000,000</td></tr>
+  <tr><th>合計</th><th class="num">0</th><th>淨發行量</th><th class="num">0</th></tr>
+</table></div>
+<p>本金付款（<code>Redemptions</code>）：A HK$490,000,000、B HK$310,000,000，皆已確認並 burn。對帳（<code>Reconciliations</code>）共 4 次，都是 MATCHED、差異 0：發行後兩次為名冊 800,000,000 = 鏈上 800,000,000，贖回後兩次為 0 = 0。</p>
+
+<h2>6. 觀察</h2>
+<ul>
+  <li><strong>CMTAT 設定是上鏈模式最慢的一步（117 秒）。</strong>DigiQuick 依指南 §7.6 一次只送一筆角色指派，等前一筆完成才送下一筆，所以部署加六個角色是 7 筆依序上鏈的交易，每筆約 13–20 秒（審核步驟加出塊）。這是預期行為；Dev 聯測時 Aegis 的人工審核會讓這一步更久。</li>
+  <li><strong>大面額沒有問題。</strong>8 億單位（decimals 0）在 DigiQuick 的 numeric 欄位、Open API 的字串金額、合約的 uint256 之間換算正確，名冊、冷錢包帳本與鏈上三方一致。</li>
+  <li><strong>HKD 全程可用。</strong>債券、募集、款項確認、本金付款都以 HKD 記錄；DigiQuick 只檢查幣別代碼不為空、最長 3 個字元，沒有限定清單。</li>
+  <li><strong>txHash 一致。</strong>DigiQuick 存的 <code>VaultRequests.result.txHash</code>、mockserver 的回應與 webhook、鏈上 receipt 三方相同，可以直接從 DigiQuick 的紀錄追到 ConfluxScan。</li>
+  <li>兩次執行都沒有留下例外（<code>exceptionStatus = OPEN</code> 為 0），也沒有 revert 或 <code>REQUEST_ABANDONED</code>。</li>
+</ul>
+
+<h2>7. 與正式環境的差異與限制</h2>
+<div class="table-wrap"><table>
+  <tr><th>項目</th><th>本次測試</th><th>正式（Aegis Dev 聯測／營運）</th></tr>
+  <tr><td>冷錢包</td><td>mockserver 自動核准，每步約 200 ms</td><td>Aegis 人工或自動審核，可能拒絕、<code>TECHNICAL_RETRY</code>、結果不明</td></tr>
+  <tr><td>簽署者</td><td>一把熱錢包私鑰簽所有交易（它是合約 admin，CMTAT 3.0.0 的 admin 擁有全部角色）；maker、custodian 只是被授權的地址</td><td>admin、maker、custodian 各自由 Aegis 冷錢包簽署</td></tr>
+  <tr><td>錢包地址</td><td>mockserver 隨機產生，沒有私鑰</td><td>Aegis 建立的託管錢包</td></tr>
+  <tr><td>gas</td><td>全部由簽署者支付（共 0.257 testnet CFX）</td><td>依指南：admin、maker 自付；allowlist 由 custodian 支付</td></tr>
+  <tr><td>託管模式</td><td>v0.11／SPEC v0.10 的 Dev 聯測契約（custodian 由發行方自建）</td><td>指南 v0.10 的正式託管模式（custodian 由 Aegis 建立、custodian 組角色不帶 <code>walletId</code>）尚未在 mockserver 實作</td></tr>
+  <tr><td>到期</td><td>第 10 步直接改資料庫的到期日（時間捷徑）</td><td>依實際到期日由 listener 排程轉換</td></tr>
+  <tr><td>款項</td><td>admin 在後台確認款項與本金付款，沒有實際資金移動</td><td>同左（DigiQuick 只記錄確認，不經手資金）；實際債券由 CMU 清算交收</td></tr>
+</table></div>
+
+<h2>8. 未涵蓋的部分</h2>
+<ul>
+  <li><strong>前台（digiquick-app）與後台（digiquick-admin）畫面。</strong>本測試只走 GraphQL，沒有開瀏覽器操作，也沒有跑兩個前端的 build。</li>
+  <li><strong>投資人外部地址、提領、入金申報。</strong>這些功能已合進 <code>v2/develop</code>，但 e2e 腳本還沒有對應步驟。</li>
+  <li><strong>異常情境</strong>（Aegis 拒絕、<code>TECHNICAL_RETRY</code>、<code>REQUEST_STATE_UNKNOWN</code>、gas 不足、revert）：在 digiquick-api 的 mockserver 整合測試與 mockserver 的單元測試裡，本流程不觸發。</li>
+  <li><strong>轉讓給還不在 allowlist 上的投資人</strong>（會多一筆 <code>SET_ALLOWLIST</code>）。</li>
+  <li><strong>票息。</strong>DigiQuick 已有票息記錄（admin 依記錄日快照以 <code>recordCouponPayment</code> 記錄付給各持有人的票息，不上鏈），本流程沒有走這一段，只驗證本金贖回。以本案例的條款，一年期 4.05% 的票息為 HK$32,400,000。</li>
+</ul>
+
+<h2>9. 建議</h2>
+<ol>
+  <li>合併 mockserver PR #4（上鏈模式），讓 DigiQuick 在 Aegis Dev 開放前就能用 testnet 驗證合約地址、txHash 與鏈上對帳。</li>
+  <li>在 e2e 腳本補外部地址、提領與入金申報的步驟，並用上鏈模式各跑一次。</li>
+  <li>在第 10 步之前加入票息：建立記錄日快照並以 <code>recordCouponPayment</code> 記錄 4.05% 的票息，驗證各持有人的金額。</li>
+  <li>Aegis Dev 開放後，用同一個參數組（<code>E2E_BOND_PROFILE=hk-green-2023</code>）對真的 Dev 環境再跑一次，比較每一步的耗時與審核行為。</li>
+  <li>若要對齊指南 v0.10 的正式託管模式，在 mockserver 加入 Aegis 建立的 custodian 與不帶 <code>walletId</code> 的角色指派，再回歸本流程。</li>
+</ol>
+
+<h2>10. 重現方式</h2>
+<pre><code># 模擬模式（約 4 分鐘，含建置）
+cd dacc_chainfusion_docs/e2e/vault-full-flow
+E2E_BOND_PROFILE=hk-green-2023 ./run.sh
+
+# 上鏈模式（需 mockserver PR #4、npm install，及有 testnet CFX 的私鑰）
+set -a; . ../../../mockserver/.env.chain; set +a     # MOCK_CHAIN_MODE、MOCK_CHAIN_PRIVATE_KEY
+E2E_BOND_PROFILE=hk-green-2023 ./run.sh --no-build   # 流程約 3.5 分鐘、0.26 testnet CFX</code></pre>
+<p>產出在 <code>E2E_WORK_DIR</code>（預設 <code>/tmp/dq-e2e-vault-full-flow</code>）的 <code>logs/</code>：<code>flow.log</code>（每步 PASS／FAIL）、<code>mock.log</code>（上鏈模式含每筆交易的 ConfluxScan 連結）、<code>main.log</code>、<code>listener.log</code>。測試資料庫 <code>digiquick_e2e_full</code> 會保留到下次執行。</p>
+
+<footer>由 Claude Code 執行測試並撰寫 · 數字皆取自本次執行的 log、DigiQuick 測試資料庫與 Conflux eSpace testnet RPC。</footer>
+</main>
+</body>
+</html>
