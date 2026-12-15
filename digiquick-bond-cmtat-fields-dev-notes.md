@@ -122,7 +122,7 @@
 - [ ] 舊的 TokenFactory bond 的條款欄位資料會被刪除。如果正式環境有需要留存的資料，執行 migration 前要先匯出
 - [ ] 第二階段若要系統計息（付息日、計息方式結構化），要重新加欄位；可考慮直接採用 CMTAT Debt 模組的欄位名稱（`interestRate`、`maturityDate`、`dayCountConvention`、`couponFrequency` 等），即使 Aegis 不上鏈
 - [ ] `api.graphql` 原檔與程式已有其他落差（例如 `CreateBondInput.tokenReceiverId`、其他資產類別的 input），需要時另外整理
-- [ ] 改動說明第 9 節前端（`BondAddBtn.tsx` 的欄位清單）仍是舊的描述，可在下次修訂時一併更新
+- [x] 改動說明第 9 節前端的欄位清單已更新：app 表單實際在 `pages/bond/new.tsx`（`BondAddBtn.tsx` 只連過去），列出對齊後的欄位；admin 加一條 bond 詳情只顯示對齊後的欄位
 
 ## 6. 過程中的問題
 
