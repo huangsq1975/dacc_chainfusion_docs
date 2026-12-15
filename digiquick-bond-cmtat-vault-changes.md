@@ -340,7 +340,7 @@ stateDiagram-v2
 | `Investor` | 新增 | `type`（`INDIVIDUAL`、`COMPANY`，首發只用 `COMPANY`）；機構關聯 `companyId`；投資人資格與有效期限。第二階段再加個人欄位：姓名、生日、國籍、證件類型與號碼（加密）、住址、手機、收款銀行帳戶、個人 KYC 步驟 |
 | `InvestorKycRecord` | 新增（第二階段） | 個人投資人的 KYC 審核紀錄（機構沿用 `KycRecord`） |
 | `AssetDb` | 修改 | 加 `issuanceChannel`（`TOKEN_FACTORY`、`VAULT_CMTAT`） |
-| `BondAssetDb` | 修改 | 加 `issuanceStatus`（`BondIssuanceStatus`，第 6.1 節）；加部署欄位 `tokenName`、`tokenSymbol`、`decimals`、`tokenId`、`termsName`、`termsDocumentId`、`onChainInformation`；加 `isin`、`recordDate`；`paymentDates`、`dayCount` 若要系統計息需結構化 |
+| `BondAssetDb` | 修改 | 加 `issuanceStatus`（`BondIssuanceStatus`，第 6.1 節）；加部署欄位 `tokenName`、`tokenSymbol`、`decimals`、`tokenId`、`termsName`、`termsDocumentId`、`onChainInformation`；加 `isin`、`recordDate`。欄位對齊 CMTAT：只留部署欄位與系統邏輯會讀的 `isin`、`issueSize`／`issueSizeCurrency`、`repaymentDate`（到期日）、`recordDate`；其餘 31 個條款欄位（`figi`、`issuer`、`guarantor`、信用評等、利率、`paymentDates`、`dayCount` 等）沒有 CMTAT 對應，以 migration `DropNonCmtatBondFields` 刪除，內容以條款 PDF 為準 |
 | `BondIssuanceStatusLog` | 新增 | bond 狀態變更紀錄：舊狀態、新狀態、觸發事件、操作人、時間 |
 | `Offering` | 新增 | 認購期間、最低面額、發行量上限、交割日、狀態 |
 | `Subscription` | 新增 | 投資人（`investorId`）、認購數量、狀態 |
@@ -375,12 +375,13 @@ stateDiagram-v2
 ### digiquick-app
 
 - 註冊：資產類別頁勾選 Bond 時選「發行」或「投資」（第 4.1 節），公司表單加 `incorporationNo`；待審頁依身份顯示步驟；`KycLayout.tsx` 依 `companyKind` 導向發行方或投資人首頁。第二階段再加個人投資人表單和登入。
-- 側邊欄依角色顯示。**發行方**：提交 bond（`components/Bond/BondAddBtn.tsx` 加 ISIN、代幣名稱、代號、decimals、`tokenId`、條款名稱、條款 PDF、上鏈產品說明）、發行進度、認購簿與每位投資人明細、分配頁（擬分配表、送覆核、看退回原因和歷史）、交割進度與逾期註銷紀錄、持有人。**投資人**（機構與個人）：可認購債券、我的認購、我的持倉、付息與贖回紀錄。
+- 側邊欄依角色顯示。**發行方**：提交 bond（`components/Bond/BondAddBtn.tsx` 連到 `pages/bond/new.tsx`。表單欄位與 CMTAT 對齊：代幣名稱、代號、說明、decimals、`tokenId`、ISIN、登記日、條款名稱、條款 PDF、上鏈產品說明，另有發行量、到期日與三份文件上傳；其他條款欄位已刪除，以條款 PDF 為準，見第 8 節 `BondAssetDb`）、發行進度、認購簿與每位投資人明細、分配頁（擬分配表、送覆核、看退回原因和歷史）、交割進度與逾期註銷紀錄、持有人。**投資人**（機構與個人）：可認購債券、我的認購、我的持倉、付息與贖回紀錄。
 - 新 hooks：`useOfferings`、`useCreateSubscription`、`useMyHoldings` 等；用 `graphql-ws` 訂閱狀態。
 - 跑 `yarn codegen` 更新 `utils/hooks/types.ts`、`possibleTypes.ts`。
 
 ### digiquick-admin
 
+- bond 詳情只顯示與 CMTAT 對齊的欄位（CMTAT 欄位、ISIN、登記日、發行量、到期日），不再顯示已刪除的條款欄位。
 - bond 詳情隱藏 `AssetMintBtn`、`AssetOwnershipBtn`、`AssetSetTimeBtn`，改成「CMTAT 發行」步驟面板（條款上傳、部署、六筆角色指派，每筆請求的 referenceId、狀態、審核關卡、txHash）。
 - 新增：公司 KYC 頁依 `kind` 區分發行方與機構投資人，機構投資人第 2 步審投資人資格；個人投資人列表與 KYC 審核頁（第二階段，和現有的公司 `PendingKyc` 分開）；認購簿總覽、分配覆核（通過或退回）、付款確認、逾期清單與註銷、例外佇列（被拒、失敗、逾時）、持有人快照與對帳。
 - `AssetReviewBtn` 對 bond 不再要求 `signMessage`，改成雙人覆核；bond 不顯示 `AssetAcknowledgeBtn`（現在是 admin 以 `AssetSignatureRole.COMPANY` 代發行方 `signMessage`）和第三方簽名欄。
