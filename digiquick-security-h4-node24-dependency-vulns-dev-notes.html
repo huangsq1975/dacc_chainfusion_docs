@@ -43,7 +43,7 @@
 <main>
 
 <h1>DigiQuick 安全修正 H4（第一階段）：Node.js 24 與 API 依賴套件漏洞開發文檔</h1>
-<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H4」 · digiquick-api 分支 <code>fix/h4-node24-dependency-vulns</code>（自 <code>origin/v2/develop</code> <code>c063026</code>）· 本階段只改 digiquick-api；框架大版本與兩個前端是後續階段</p>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H4」 · digiquick-api 分支 <code>fix/h4-node24-dependency-vulns</code>（自 <code>origin/v2/develop</code> <code>c063026</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/72">digiquick-api#72</a>）· 本階段只改 digiquick-api；框架大版本與兩個前端是後續階段</p>
 
 <div class="summary"><strong>結論：</strong>API 的執行環境從已停止支援的 Node.js 16 換成 Node.js 24 LTS（支援到 2028-04）。不升框架大版本能修的漏洞都已修掉：正式依賴的獨立漏洞從 <strong>嚴重 9／高 94</strong> 降到 <strong>嚴重 1／高 2</strong>，剩下的三項（TypeORM 兩項、<code>@graphql-tools/utils</code> 一項）要等第二階段升 TypeORM 0.3 與 Apollo Server 4，已評估目前的用法碰不到。CI 新增依賴漏洞檢查：出現新的嚴重／高風險漏洞就讓 PR 失敗。沒有新環境變數、沒有 migration、GraphQL schema 不變。</div>
 
