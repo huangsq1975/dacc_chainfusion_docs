@@ -158,6 +158,7 @@
   <dt>現況</dt><dd>業務紀錄（審核、核准、名冊）有記錄操作的 admin，但登入成功／失敗、登出、改密碼、權限變更、檔案下載、查看客戶資料等安全事件沒有集中記錄，也沒有告警。</dd>
   <dt>影響</dt><dd>無法偵測異常存取，事故發生後無法追查；不符 SFC 對網上交易系統監察與紀錄保存的期望。</dd>
   <dt>建議</dt><dd>建立只能新增的安全事件日誌（誰、何時、從哪裡、做了什麼、結果），送到集中式日誌／SIEM，設定告警（例如 admin 異地登入、短時間大量失敗、權限變更），保存年限依《證券及期貨（備存紀錄）規則》與內部政策。</dd>
+  <dt>狀態</dt><dd>修正中：PR_API、PR_ADMIN（分支 <code>feature/h6-security-audit-log</code>）。新增只能新增、以 hash chain 串接的 <code>SecurityEvents</code> 表，同時寫一行 JSON 到集中式日誌；記錄登入、登出、密碼、四眼核准、所有 admin mutation、admin 查看客戶資料、權限不足、私有檔案下載；高風險事件寄信到 <code>SECURITY_ALERT_EMAILS</code>，後台新增 Security Log 頁；做法、告警規則與上線注意見 <a href="digiquick-security-h6-security-audit-log-dev-notes.html">H6 開發文檔</a>。</dd>
 </dl>
 </div>
 
