@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick 安全修正 H5：高風險操作的四眼原則（核准佇列）開發文檔</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --bad: #cf222e; --bad-bg: #ffebe9;
+    --mid: #bc4c00; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --bad: #f85149; --bad-bg: #2d1214;
+      --mid: #db6d28; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--ok); font-weight: 600; } .no { color: var(--bad); font-weight: 600; }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .summary { border-left: 4px solid var(--ok); background: var(--ok-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick 安全修正 H5：高風險操作的四眼原則（核准佇列）開發文檔</h1>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H5」 · digiquick-api 分支 <code>feature/h5-four-eyes-approvals</code>（自 <code>origin/v2/develop</code> <code>302bef0</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/73">digiquick-api#73</a>）· digiquick-admin 分支 <code>feature/h5-four-eyes-approvals</code>（自 <code>origin/v2/develop</code> <code>4ab0e43</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/136">digiquick-admin#136</a>）</p>
+
+<div class="summary"><strong>結論：</strong>新增通用的「核准佇列」。會改變持有人、發出或銷毀代幣、向冷錢包登記地址或申報存入、改變權限或登入安全設定的 12 個 mutation，改為只建立一筆「待核准請求」（<code>AdminApproval</code>），不直接執行；要由<strong>另一位</strong>持有同一個 <code>AdminAction</code> 的 admin 在後台新頁面「Pending Approvals」核准後，才以核准者的身分執行。發起人不能核准自己的請求，這條規則在資料庫層也用 CHECK constraint 擋住。請求保存執行時用的參數：mint 與 burn 會凍結發起時的配售／贖回清單，執行時清單變了就拒絕。新增 migration <code>1789000021000-AddAdminApprovals</code>，不新增環境變數。12 個 mutation 的回傳型別改變，所以 API 與後台前端<strong>必須一起上線</strong>。</div>
+
+<h2>1. 問題</h2>
+<ul>
+  <li>只有債券審核要求兩位不同 admin；配售核准、mint、轉讓、贖回 burn、派息紀錄、外部地址登記、存入申報、權限變更都由一位 admin 決定。</li>
+  <li>單一 admin 帳號被盜或內部人員濫用，就能把代幣發給錯誤的持有人、轉讓或銷毀代幣，或在 B 期提領上線後，把資產提領到自己登記的地址。</li>
+  <li>Aegis 端的人工審核是第三道防線，不能取代 DigiQuick 自己的內部控制（審查報告建議）。</li>
+  <li>本次檢查時另外發現三個可以繞過四眼原則的入口：一位 admin 可以自己新增一個 admin 帳號，再用它核准自己的請求（<code>addAdminAccount</code>）；可以把第二驗證方式改成 <code>NONE</code>，關掉 H1 的 2FA（<code>updateTwoFactorMethod</code>）；可以重設別人的 Google Authenticator（<code>resetTotp</code>）。三者一併納入。</li>
+</ul>
+
+<h2>2. 設計</h2>
+<h3>2.1 流程</h3>
+<ol>
+  <li>admin A 呼叫原本的 mutation（例如 <code>approveAllocation</code>）。API 先做與原本相同的前置檢查（狀態、版本、輸入格式等），通過後在 <code>AdminApprovals</code> 新增一筆 <code>PENDING</code> 請求，內容包括操作種類、對象（subject）、執行參數（payload）、給核准者看的摘要（summary）與所需的 <code>AdminAction</code>，然後回傳這筆請求。業務資料此時完全不變。</li>
+  <li>後台側欄「Pending Approvals」顯示紅色數字，是其他 admin 發起、自己有權決定的待核准數。</li>
+  <li>admin B（≠ A，且持有該操作的 <code>AdminAction</code>）在頁面上看摘要與參數，選擇：
+    <ul>
+      <li><strong>核准並執行</strong>（<code>approveAdminApproval</code>）：用 B 的身分執行原本的業務邏輯，所有檢查重新跑一次。成功為 <code>APPROVED</code>，業務紀錄上的操作人是 B；請求本身同時記錄 A（發起）與 B（核准）。</li>
+      <li><strong>拒絕</strong>（<code>rejectAdminApproval</code>，必填原因）：變為 <code>REJECTED</code>。</li>
+    </ul>
+  </li>
+  <li>A 在請求被決定前可以<strong>撤回</strong>（<code>cancelAdminApproval</code>），變為 <code>CANCELLED</code>。</li>
+</ol>
+
+<h3>2.2 狀態</h3>
+<div class="table-wrap"><table>
+<tr><th>狀態</th><th>意義</th><th>後續</th></tr>
+<tr><td><code>PENDING</code></td><td>等待另一位 admin 決定</td><td>核准、拒絕、撤回</td></tr>
+<tr><td><code>EXECUTING</code></td><td>已被核准，正在執行</td><td>成功 → <code>APPROVED</code>；業務拒絕 → <code>FAILED</code>；非預期錯誤 → 回到 <code>PENDING</code></td></tr>
+<tr><td><code>APPROVED</code></td><td>另一位 admin 核准且執行成功；<code>result</code> 存執行結果（例如新權限的 id）</td><td>終態</td></tr>
+<tr><td><code>REJECTED</code></td><td>另一位 admin 拒絕；<code>note</code> 為原因</td><td>終態</td></tr>
+<tr><td><code>CANCELLED</code></td><td>發起人撤回</td><td>終態</td></tr>
+<tr><td><code>FAILED</code></td><td>已核准，但執行時業務邏輯拒絕（等待期間對象已經變了，例如發行人重新提交了配售、已付款清單不同、名稱已被使用）；<code>error</code> 為原因</td><td>終態；需要的話重新發起</td></tr>
+</table></div>
+
+<h3>2.3 規則</h3>
+<div class="table-wrap"><table>
+<tr><th>規則</th><th>做法</th></tr>
+<tr><td>不能核准自己的請求</td><td>服務層檢查；認領（claim）的 SQL 條件含 <code>"requestedBy" &lt;&gt; 核准者</code>；資料表 CHECK constraint <code>CHK_AdminApprovals_four_eyes</code>：狀態為 <code>EXECUTING</code>／<code>APPROVED</code>／<code>FAILED</code>／<code>REJECTED</code> 時，<code>decidedBy</code> 不得為空，也不得等於 <code>requestedBy</code>。即使程式有錯，資料庫也不允許自己核准。</td></tr>
+<tr><td>核准者必須有同樣的權限</td><td>每種操作有固定的 <code>requiredAction</code>（見第 3 節）；發起、核准、拒絕都要持有它（從 session token 的 <code>adminActions</code> 讀取，權限變更後 token 會因 <code>sessionVersion</code> 失效重新簽發）。</td></tr>
+<tr><td>同一對象同時只能有一筆未決請求</td><td>部分唯一索引 <code>UQ_AdminApprovals_open_subject</code>：<code>(operation, subject)</code>，限 <code>PENDING</code>／<code>EXECUTING</code>。重複發起會回錯誤「Request #N for the same thing is already waiting for approval.」</td></tr>
+<tr><td>核准的就是發起時的內容</td><td>payload 在發起時決定，核准者看到的就是 payload 與摘要。mint 和 burn 另外凍結清單：發起時記下當下所有待 mint 的配售 id（<code>SettlementService.mintPreview</code>）或待 burn 的贖回 id（<code>RedemptionService.burnPreview</code>）；執行時 <code>sendMint</code>／<code>sendBurn</code> 在同一個交易、鎖住資料後比對，清單不完全相同就拒絕（<code>FAILED</code>，原因列出兩份清單）。這樣請求送出後才確認付款的配售，不會在核准者不知道的情況下被 mint。</td></tr>
+<tr><td>只執行一次</td><td>核准時先用一條 <code>UPDATE … SET status='EXECUTING' WHERE status='PENDING' …</code> 認領，只有一位 admin 會成功；兩位 admin 同時按核准時，另一位會收到「This request is EXECUTING」。不額外佔用資料庫連線（沿用 H3 修正連線池耗盡問題的做法）。</td></tr>
+<tr><td>執行中斷</td><td>業務邏輯丟出 <code>ApolloError</code>（使用者錯誤）→ <code>FAILED</code>；其他錯誤（例如資料庫連線中斷）→ 回到 <code>PENDING</code> 並把錯誤丟回，可再核准。API 在執行途中停掉而留下 <code>EXECUTING</code> 的請求，10 分鐘後（<code>STALE_EXECUTION_MS</code>）可以再被核准。業務邏輯本身都在交易內，中斷不會留下一半的資料。</td></tr>
+<tr><td>拒絕與撤回</td><td>拒絕必須由發起人以外、持有 <code>requiredAction</code> 的 admin 執行，必填原因（≤ 1000 字）。撤回只能由發起人執行（CHECK constraint <code>CHK_AdminApprovals_cancelled_by_requester</code>）。兩者都只能在 <code>PENDING</code> 時做。</td></tr>
+<tr><td>誰看得到</td><td><code>adminApprovals</code> 只列出自己持有 <code>requiredAction</code> 的請求，加上自己發起的請求。</td></tr>
+<tr><td>紀錄</td><td><code>AdminApprovals</code> 不刪除，保存誰發起、誰決定、何時、參數、結果或原因，可作為四眼原則的稽核紀錄（H6 的一部分）。服務另外寫 log：發起、核准、拒絕、執行被拒。</td></tr>
+</table></div>
+
+<h2>3. 納入四眼原則的操作</h2>
+<div class="table-wrap"><table>
+<tr><th>Mutation</th><th>操作（<code>AdminApprovalOperation</code>）</th><th>對象（subject）</th><th>所需權限</th><th>說明</th></tr>
+<tr><td><code>approveAllocation</code></td><td><code>ALLOCATION_APPROVE</code></td><td><code>allocationBook:&lt;id&gt;</code></td><td><code>MANAGE_ALLOCATIONS</code></td><td>payload 含審閱的版本；發行人在等待期間重新提交，執行時會因版本不同而 <code>FAILED</code>。</td></tr>
+<tr><td><code>sendSettlementMint</code></td><td><code>SETTLEMENT_MINT</code></td><td><code>allocationBook:&lt;id&gt;</code></td><td><code>CONFIRM_PAYMENTS</code></td><td><strong>審查報告未列，本次加入</strong>：mint 是發出代幣的那一步。凍結配售 id 清單，摘要列出每位投資人與數量。</td></tr>
+<tr><td><code>approveLifecycleChange</code>（僅轉讓）</td><td><code>TRANSFER_APPROVE</code></td><td><code>lifecycleChange:&lt;id&gt;</code></td><td><code>MANAGE_LIFECYCLE</code></td><td>投資人申請的轉讓原本只要一位 admin 核准，現在要經過佇列。條款與資訊變更原本就是一位 admin 提出、另一位核准（<code>approvalBlocker</code>），維持直接核准，不重複。回傳型別改為 union <code>LifecycleApprovalResult = LifecycleChange | AdminApproval</code>。</td></tr>
+<tr><td><code>sendRedemptionBurn</code></td><td><code>REDEMPTION_BURN</code></td><td><code>bond:&lt;assetId&gt;</code></td><td><code>MANAGE_LIFECYCLE</code></td><td>凍結贖回 id 清單。</td></tr>
+<tr><td><code>recordCouponPayment</code></td><td><code>COUPON_PAYMENT_RECORD</code></td><td><code>snapshot:&lt;id&gt;</code></td><td><code>MANAGE_LIFECYCLE</code></td><td>payload 含每位持有人的金額。</td></tr>
+<tr><td><code>reviewExternalAddress</code>（僅核准）</td><td><code>EXTERNAL_ADDRESS_APPROVE</code></td><td><code>externalAddress:&lt;id&gt;</code></td><td><code>MANAGE_INVESTOR_KYC</code></td><td>核准會向冷錢包登記地址並加入提領白名單，所以要四眼；拒絕維持直接執行。回傳型別改為 union <code>ExternalAddressReviewResult = AdminExternalAddress | AdminApproval</code>。</td></tr>
+<tr><td><code>declareVaultDeposit</code></td><td><code>VAULT_DEPOSIT_DECLARE</code></td><td><code>vaultDeposit:&lt;id&gt;</code></td><td><code>SUBMIT_VAULT_REQUESTS</code></td><td>note 改為發起時必填並存入 payload。</td></tr>
+<tr><td><code>createPermission</code></td><td><code>PERMISSION_CREATE</code></td><td><code>permissionName:&lt;小寫名稱&gt;</code></td><td><code>MANAGE_PERMISSIONS</code></td><td>新權限的 id 在 <code>result</code>。</td></tr>
+<tr><td><code>updatePermission</code></td><td><code>PERMISSION_UPDATE</code></td><td><code>permission:&lt;id&gt;</code></td><td><code>MANAGE_PERMISSIONS</code></td><td>摘要列出改名、新增與移除的權限；沒有變動就拒絕發起。「不能移除自己權限的 <code>MANAGE_PERMISSIONS</code>」改為檢查核准者。</td></tr>
+<tr><td><code>addAdminAccount</code></td><td><code>ADMIN_ACCOUNT_CREATE</code></td><td><code>adminEmail:&lt;小寫 email&gt;</code></td><td><code>MANAGE_ADMINS</code></td><td><strong>本次加入</strong>，否則一人可以自建第二個 admin 帳號來核准自己。發起時先檢查權限存在、email 未被使用；核准後才建立帳號並寄邀請信。union 中的 <code>Admin</code> 改為 <code>AdminApproval</code>。</td></tr>
+<tr><td><code>updateTwoFactorMethod</code></td><td><code>TWO_FACTOR_METHOD_UPDATE</code></td><td><code>twoFactorSetting</code></td><td><code>MANAGE_PERMISSIONS</code></td><td><strong>本次加入</strong>：改成 <code>NONE</code> 會關閉所有人的 2FA（H1）。</td></tr>
+<tr><td><code>resetTotp</code></td><td><code>TOTP_RESET</code></td><td><code>totp:&lt;小寫 email&gt;</code></td><td><code>MANAGE_PERMISSIONS</code></td><td><strong>本次加入</strong>。回傳從 <code>Boolean!</code> 改為 <code>AdminApproval</code>（可為 null：沒有帳號使用該 email）。</td></tr>
+</table></div>
+
+<h3>3.1 仍由一位 admin 直接執行的操作與理由</h3>
+<ul>
+  <li><strong>拒絕、退回、撤銷類</strong>：<code>rejectLifecycleChange</code>、<code>reviewExternalAddress(approve: false)</code>、<code>returnAllocation</code>、<code>ignoreVaultDeposit</code>、<code>disableExternalAddress</code>、<code>cancelUnpaidAllocations</code>。這些操作不發出代幣，也不增加地址或權限，只會減少風險或讓流程退回。</li>
+  <li><strong>付款確認</strong>：<code>confirmAllocationPayment</code>、<code>confirmRedemptionPayment</code> 只是記錄。真正動到代幣的 mint 和 burn 需要第二位 admin，核准者在摘要中看到每一筆要 mint／burn 的投資人與數量。</li>
+  <li><strong>條款與資訊變更</strong>：原本就是一人提出、另一人核准。</li>
+  <li><strong>債券審核</strong>：原本就要兩位不同 admin（<code>BondReviewApprovals</code>）。</li>
+  <li><strong>重送</strong>：<code>restartAllocationAllowlist</code>、冷錢包例外佇列的重送與關閉，只重送已經核准過的內容。</li>
+  <li><code>deleteAccount</code>：減少可登入的帳號。</li>
+</ul>
+
+<h2>4. 修改內容</h2>
+<h3>4.1 digiquick-api</h3>
+<div class="table-wrap"><table>
+<tr><th>檔案</th><th>修改</th></tr>
+<tr><td><code>database/migrations/1789000021000-AddAdminApprovals.ts</code>、<code>database/entities/admin-approval.ts</code>、<code>database/all-entities.ts</code>、<code>database/migrations.ts</code></td><td>新資料表 <code>AdminApprovals</code>：<code>operation</code>、<code>subject</code>、<code>payload</code>（jsonb）、<code>summary</code>、<code>requiredAction</code>、<code>status</code>、<code>requestedBy</code>／<code>requestedAt</code>、<code>decidedBy</code>／<code>decidedAt</code>、<code>executingSince</code>、<code>note</code>、<code>error</code>、<code>result</code>（jsonb）。包含兩個 CHECK constraint（四眼、撤回者）、部分唯一索引 <code>(operation, subject)</code> 限未決狀態、索引 <code>(status, requestedAt)</code>。</td></tr>
+<tr><td><code>core/admin-approval/</code>（新模組，路徑別名 <code>@@admin-approval/*</code>，已加入 <code>tsconfig.json</code> 與 jest <code>moduleNameMapper</code>）</td><td>
+  <code>models/admin-approval.ts</code>：列舉與常數。<br>
+  <code>repositories/admin-approval.repo.ts</code>：原生 SQL，包含認領、完成、失敗、釋放、拒絕／撤回、列表、計數；用 SQL join <code>Admins</code> 取得姓名，不依賴 account 模組。<br>
+  <code>services/admin-approval-service.ts</code>：<code>register(operation, { requiredAction, execute })</code>、<code>request</code>、<code>approve</code>、<code>reject</code>、<code>cancel</code>。<br>
+  <code>resolvers/admin-approval.resolver.ts</code>：queries <code>adminApprovals</code>、<code>adminApproval</code>、<code>awaitingAdminApprovalCount</code>；mutations <code>approveAdminApproval</code>、<code>rejectAdminApproval</code>、<code>cancelAdminApproval</code>（<code>Role.ADMIN</code>，權限在服務層依每筆請求檢查）。<br>
+  <code>dto/admin-approval.ts</code>：GraphQL 型別 <code>AdminApproval</code>，含 <code>isMine</code> 與 <code>canDecide</code>。<br>
+  <code>approver.ts</code>：<code>@CurrentApprover()</code>，從 session 取得 admin id 與 actions。<br>
+  <code>approval-errors.ts</code>：把 <code>AdminApprovalError</code> 轉成 <code>UserInputError</code>。<br>
+  <code>admin-approval.module.ts</code>：<code>@Global</code>，讓各業務模組的 resolver 能注入服務並在 <code>onModuleInit</code> 註冊 executor。<code>admin-approval-api.module.ts</code> 放在 <code>app.module</code> 的最後。listener app 不載入這兩個模組，也不需要。</td></tr>
+<tr><td><code>core/offering/resolvers/allocation.resolver.ts</code>、<code>settlement.resolver.ts</code></td><td><code>approveAllocation</code>、<code>sendSettlementMint</code> 改為發起請求，並註冊對應的 executor。</td></tr>
+<tr><td><code>core/offering/services/settlement-service.ts</code></td><td>新增 <code>mintPreview(bookId)</code>，在交易內算出待 mint 清單後 rollback；<code>sendMint(bookId, adminId, expectedAllocationIds?)</code> 加上清單比對。</td></tr>
+<tr><td><code>core/lifecycle/resolvers/lifecycle.resolver.ts</code>、<code>core/lifecycle/services/redemption-service.ts</code></td><td>轉讓核准、<code>sendRedemptionBurn</code>、<code>recordCouponPayment</code> 改為發起請求；新增 <code>burnPreview</code>；<code>sendBurn(assetId, adminId, expectedRedemptionIds?)</code> 加上清單比對。</td></tr>
+<tr><td><code>core/external-address/resolvers/external-address.resolver.ts</code>、<code>core/vault-deposit/resolvers/vault-deposit.resolver.ts</code></td><td>地址核准與存入申報改為發起請求。</td></tr>
+<tr><td><code>core/account/resolvers/mutation.save-permission.ts</code>、<code>mutation.add-admin-account.ts</code>、<code>two-factor-setting.resolver.ts</code></td><td>權限、admin 帳號、2FA 方式、TOTP 重設改為發起請求。</td></tr>
+<tr><td><code>api.graphql</code></td><td>新型別與上述回傳型別變更（只合入本次的差異；原檔中 <code>addAdminAccount</code> 的舊定義一併更正為實際的 <code>AddAdminAccountReponse</code>）。</td></tr>
+</table></div>
+
+<h3>4.2 digiquick-admin</h3>
+<div class="table-wrap"><table>
+<tr><th>檔案</th><th>修改</th></tr>
+<tr><td><code>utils/hooks/types.ts</code></td><td>以新 schema 執行 codegen 產生（未手改）。</td></tr>
+<tr><td><code>pages/adminApprovals/index.tsx</code>、<code>components/AdminApproval/AdminApprovalList.tsx</code></td><td>新頁面「Pending Approvals」：依狀態篩選（預設 Waiting）、分頁；每筆顯示操作、狀態、摘要、發起人與決定者，可展開參數與結果；按鈕依 <code>canDecide</code>／<code>isMine</code> 顯示「APPROVE AND RUN」、「REJECT…」、「CANCEL REQUEST…」。</td></tr>
+<tr><td><code>components/Layout/SideBar.tsx</code></td><td>新增「APPROVALS → Pending Approvals」，紅色徽章顯示待自己決定的數量（每 60 秒更新）。</td></tr>
+<tr><td><code>utils/adminApproval.ts</code>、<code>utils/hooks/queries/useAdminApprovals.ts</code>、<code>utils/hooks/mutations/useAdminApprovalMutations.ts</code></td><td>標籤、<code>isAdminApproval</code>、<code>toastApprovalRequested</code>（發起後提示「Request #N sent: another admin must approve it…」）、query 與 mutation hooks。</td></tr>
+<tr><td>12 個既有 mutation 的 hooks 與按鈕</td><td>改查詢 <code>AdminApproval</code> 欄位（union 用 fragment）。按鈕文字改為「REQUEST APPROVAL」、「REQUEST MINT」、「REQUEST BURN…」、「REQUEST COUPON RECORD」、「REQUEST DECLARATION」、「REQUEST CHANGE」、「REQUEST INVITATION」、「Request reset」等；說明文字註明要另一位 admin 在 Pending Approvals 核准。</td></tr>
+</table></div>
+
+<h3>4.3 GraphQL 回傳型別變更（破壞性）</h3>
+<div class="table-wrap"><table>
+<tr><th>Mutation</th><th>原本</th><th>現在</th></tr>
+<tr><td><code>approveAllocation</code>、<code>sendSettlementMint</code></td><td><code>AllocationBook!</code></td><td><code>AdminApproval!</code></td></tr>
+<tr><td><code>approveLifecycleChange</code></td><td><code>LifecycleChange!</code></td><td><code>LifecycleApprovalResult!</code></td></tr>
+<tr><td><code>sendRedemptionBurn</code>、<code>recordCouponPayment</code></td><td><code>BondLifecycle!</code></td><td><code>AdminApproval!</code></td></tr>
+<tr><td><code>reviewExternalAddress</code></td><td><code>AdminExternalAddress!</code></td><td><code>ExternalAddressReviewResult!</code></td></tr>
+<tr><td><code>declareVaultDeposit</code></td><td><code>VaultDeposit!</code></td><td><code>AdminApproval!</code></td></tr>
+<tr><td><code>createPermission</code>、<code>updatePermission</code></td><td><code>Permission!</code></td><td><code>AdminApproval!</code></td></tr>
+<tr><td><code>addAdminAccount</code></td><td><code>Admin | EmailAlreadyExistsError</code></td><td><code>AdminApproval | EmailAlreadyExistsError</code></td></tr>
+<tr><td><code>updateTwoFactorMethod</code></td><td><code>TwoFactorSetting!</code></td><td><code>AdminApproval!</code></td></tr>
+<tr><td><code>resetTotp</code></td><td><code>Boolean!</code></td><td><code>AdminApproval</code>（null：沒有帳號使用該 email）</td></tr>
+</table></div>
+<p>以上 mutation 都只給 admin 使用，客戶前端（digiquick-app）不受影響。</p>
+
+<h2>5. 測試</h2>
+<div class="table-wrap"><table>
+<tr><th>項目</th><th>結果</th></tr>
+<tr><td>新整合測試 <code>core/admin-approval/test/admin-approval.integration.spec.ts</code>（<code>ADMIN_APPROVAL_IT_DATABASE_URL</code>，資料庫名稱須以 <code>_it</code> 結尾，會重建 schema）</td><td class="ok">15 passed。涵蓋：
+  <ul>
+    <li>只有另一位持有該權限的 admin 能核准，且以核准者身分執行</li>
+    <li>發起也需要該權限</li>
+    <li>同一對象只能有一筆未決請求</li>
+    <li>拒絕必填原因、發起人不能拒絕、只有發起人能撤回</li>
+    <li>業務拒絕 → <code>FAILED</code>；非預期錯誤 → 回到 <code>PENDING</code> 可重試</li>
+    <li>兩位 admin 同時核准只執行一次</li>
+    <li>卡在 <code>EXECUTING</code> 超過 10 分鐘可再核准</li>
+    <li>資料庫 CHECK constraint 與唯一索引直接擋住自己核准、他人撤回、重複請求</li>
+    <li>列表可見範圍、待決定數</li>
+    <li>真實 executor：建立與修改權限、名稱在等待期間被占用 → <code>FAILED</code>、建立 admin 帳號、關閉 2FA、重設 TOTP</li>
+  </ul></td></tr>
+<tr><td><code>core/lifecycle/test/lifecycle.integration.spec.ts</code></td><td class="ok">新增凍結清單的斷言：<code>mintPreview</code>／<code>burnPreview</code> 的內容；清單少一筆或多一筆時 <code>sendMint</code>／<code>sendBurn</code> 拒絕；請求之後才確認付款的贖回不會被 burn。全部 passed。</td></tr>
+<tr><td>全部 jest（所有 <code>*_IT_DATABASE_URL</code> 與 mockserver <code>origin/main</code>）</td><td>600 個測試中 598 passed。另外 2 個失敗與本次無關，原因已確認：
+  <ul>
+    <li><code>cmtat-setup</code> 的「v0.11 migration」測試在 <code>v2/develop</code> 上一樣失敗。</li>
+    <li><code>vault-onboarding</code> 的失敗是因為 mockserver <code>main</code> 新增了狀態保存（<code>data/</code>），前一次測試留下的狀態影響了這次；清掉 <code>data/</code> 後 15/15 passed，<code>v2/develop</code> 上的結果也相同。</li>
+  </ul></td></tr>
+<tr><td>實際啟動 API（本機 Postgres）以 GraphQL 操作</td><td class="ok">
+  <ul>
+    <li>Alice 發起 <code>createPermission</code> → <code>PENDING</code></li>
+    <li>Alice 核准自己的請求 → 「You requested this; another admin must approve it.」</li>
+    <li>Bob 的待決定數為 1 → Bob 核准 → <code>APPROVED</code>，權限已建立</li>
+    <li><code>updateTwoFactorMethod</code> 回傳 <code>AdminApproval</code></li>
+  </ul></td></tr>
+<tr><td>digiquick-api <code>yarn lint</code>、<code>tsc</code>、<code>yarn build main</code>、<code>yarn build listener</code></td><td class="ok">通過（改動檔案中的 7 個 eslint 警告原本就存在）</td></tr>
+<tr><td>digiquick-admin <code>eslint --max-warnings 0</code>、<code>tsc</code>、<code>yarn lint</code>、<code>yarn build</code></td><td class="ok">通過；<code>/adminApprovals</code> 有產生頁面</td></tr>
+</table></div>
+<div class="note">後台畫面只確認了型別檢查與建置，尚未在瀏覽器實際點過；建議在 dev 環境用兩個 admin 帳號走一次第 7 節的驗收流程。</div>
+
+<h2>6. 執行測試</h2>
+<pre><code>ADMIN_APPROVAL_IT_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/digiquick_admin_approval_it \
+yarn test core/admin-approval
+
+LIFECYCLE_IT_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/digiquick_lifecycle_it \
+yarn test core/lifecycle/test</code></pre>
+
+<h2>7. 上線注意</h2>
+<ul>
+  <li><strong>先確認每個權限至少有兩位 admin。</strong>上線後，上表的操作都需要兩位持有同一個 <code>AdminAction</code> 的 admin。只有一位 admin 持有的權限（例如 <code>MANAGE_PERMISSIONS</code>、<code>CONFIRM_PAYMENTS</code>）會讓該類操作無法完成，而新增 admin 或調整權限本身也需要兩人，所以要在上線前補齊。可用下面的 SQL 檢查：
+<pre><code>SELECT pa."action", count(DISTINCT ad."id") AS admins
+  FROM "PermissionActions" pa
+  JOIN "Admins" ad ON ad."permissionId" = pa."permissionId"
+  JOIN "Accounts" ac ON ac."id" = ad."id" AND ac."deletedAt" IS NULL
+ GROUP BY pa."action" ORDER BY admins, pa."action";</code></pre></li>
+  <li><strong>API 與後台前端一起上線</strong>：回傳型別改變，舊版後台呼叫新 API 會出現 GraphQL 欄位錯誤。</li>
+  <li>DB migration：<code>1789000021000-AddAdminApprovals</code>（main app 啟動時自動執行）。不新增環境變數。</li>
+  <li>前端在 API 部署到 dev 之後要執行 <code>yarn codegen</code>；本 PR 的 <code>types.ts</code> 是用本機產生的 schema 跑 codegen 得到的，應與 dev 上的結果相同。</li>
+  <li>驗收流程：A 發起 → 側欄出現在 B 的待決定數 → A 不能核准 → B 核准 → 業務結果出現；再測一次 B 拒絕、A 撤回，以及 mint 請求送出後再確認一筆付款，核准時應為 <code>FAILED</code>。</li>
+</ul>
+
+<h2>8. 不在本次範圍</h2>
+<ul>
+  <li>待核准時寄 email 或站內通知給核准者（目前只有側欄數字）。</li>
+  <li>請求的有效期限，以及依金額門檻決定是否需要四眼：目前一律需要。</li>
+  <li>獨立、防竄改的安全稽核日誌（H6）。<code>AdminApprovals</code> 只是其中一種紀錄來源。</li>
+  <li>B 期提領功能上線時，提領操作也要納入本佇列（註冊新的 <code>AdminApprovalOperation</code> 即可）。</li>
+</ul>
+
+<footer>由 Claude Code 依程式碼修改與實際測試結果撰寫。檔案位置以 digiquick-api 與 digiquick-admin 分支 <code>feature/h5-four-eyes-approvals</code> 為準。</footer>
+
+</main>
+</body>
+</html>
