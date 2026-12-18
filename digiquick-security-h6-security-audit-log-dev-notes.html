@@ -43,7 +43,7 @@
 <main>
 
 <h1>DigiQuick 安全修正 H6：獨立、防竄改的安全稽核日誌開發文檔</h1>
-<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H6」 · digiquick-api 分支 <code>feature/h6-security-audit-log</code>（自 <code>origin/v2/develop</code> <code>ab10e06</code>，PR_API）· digiquick-admin 分支 <code>feature/h6-security-audit-log</code>（自 <code>origin/v2/develop</code> <code>2fdb14b</code>，PR_ADMIN）</p>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H6」 · digiquick-api 分支 <code>feature/h6-security-audit-log</code>（自 <code>origin/v2/develop</code> <code>ab10e06</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/74">digiquick-api#74</a>）· digiquick-admin 分支 <code>feature/h6-security-audit-log</code>（自 <code>origin/v2/develop</code> <code>2fdb14b</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/137">digiquick-admin#137</a>）</p>
 
 <div class="summary"><strong>結論：</strong>新增只能新增的安全事件表 <code>SecurityEvents</code>。資料庫 trigger 擋掉 UPDATE、DELETE、TRUNCATE，並在每筆新增時用 sha256 把它和前一筆串成 hash chain，事後改動、刪除或插入中間任何一筆都驗得出來。每筆事件同時以一行 JSON（<code>"log":"security_event"</code>，含資料庫給的 id 與 hash）寫到 stdout，由 Grafana/Loki（dev、stg）或正式環境的集中式日誌收走，成為資料庫以外的獨立副本。記錄的事件涵蓋登入（成功、失敗、鎖定、2FA）、登出、改密碼與重設密碼、四眼核准的每一步、刪除帳號、所有 admin mutation（參數去除密碼等機密）、admin 查看客戶／投資人／admin／安全資料的查詢、權限不足被拒、私有檔案下載。高風險事件由 API 寄信到新的環境變數 <code>SECURITY_ALERT_EMAILS</code>（未設定時只寫 log），其他告警由第 7 節的 Grafana 規則處理。後台新增「Security Log」頁，需要新權限 <code>VIEW_SECURITY_EVENTS</code>，可篩選事件並驗證 hash chain。新增 migration <code>1789000022000-AddSecurityEvents</code>。</div>
 
