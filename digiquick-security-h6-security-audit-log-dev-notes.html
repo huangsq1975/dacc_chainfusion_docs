@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick 安全修正 H6：獨立、防竄改的安全稽核日誌開發文檔</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --bad: #cf222e; --bad-bg: #ffebe9;
+    --mid: #bc4c00; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --bad: #f85149; --bad-bg: #2d1214;
+      --mid: #db6d28; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--ok); font-weight: 600; } .no { color: var(--bad); font-weight: 600; }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .summary { border-left: 4px solid var(--ok); background: var(--ok-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick 安全修正 H6：獨立、防竄改的安全稽核日誌開發文檔</h1>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H6」 · digiquick-api 分支 <code>feature/h6-security-audit-log</code>（自 <code>origin/v2/develop</code> <code>ab10e06</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/74">digiquick-api#74</a>）· digiquick-admin 分支 <code>feature/h6-security-audit-log</code>（自 <code>origin/v2/develop</code> <code>2fdb14b</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/137">digiquick-admin#137</a>）</p>
+
+<div class="summary"><strong>結論：</strong>新增只能新增的安全事件表 <code>SecurityEvents</code>。資料庫 trigger 擋掉 UPDATE、DELETE、TRUNCATE，並在每筆新增時用 sha256 把它和前一筆串成 hash chain，事後改動、刪除或插入中間任何一筆都驗得出來。每筆事件同時以一行 JSON（<code>"log":"security_event"</code>，含資料庫給的 id 與 hash）寫到 stdout，由 Grafana/Loki（dev、stg）或正式環境的集中式日誌收走，成為資料庫以外的獨立副本。記錄的事件涵蓋登入（成功、失敗、鎖定、2FA）、登出、改密碼與重設密碼、四眼核准的每一步、刪除帳號、所有 admin mutation（參數去除密碼等機密）、admin 查看客戶／投資人／admin／安全資料的查詢、權限不足被拒、私有檔案下載。高風險事件由 API 寄信到新的環境變數 <code>SECURITY_ALERT_EMAILS</code>（未設定時只寫 log），其他告警由第 7 節的 Grafana 規則處理。後台新增「Security Log」頁，需要新權限 <code>VIEW_SECURITY_EVENTS</code>，可篩選事件並驗證 hash chain。新增 migration <code>1789000022000-AddSecurityEvents</code>。</div>
+
+<h2>1. 問題</h2>
+<ul>
+  <li>業務紀錄（審核、核准、名冊）有記錄操作的 admin，但登入成功／失敗、登出、改密碼、權限變更、檔案下載、查看客戶資料等安全事件沒有集中記錄，也沒有告警。</li>
+  <li>現有日誌只寫到 console，格式不一，無法可靠地篩出安全事件，也無法證明紀錄沒被改過。</li>
+  <li>無法偵測異常存取，事故發生後無法追查；不符 SFC 對網上交易系統監察與紀錄保存的期望。</li>
+</ul>
+
+<h2>2. 設計</h2>
+<h3>2.1 寫入流程</h3>
+<ol>
+  <li>需要記錄的地方呼叫 <code>SecurityAudit.record(event)</code>，內容是：誰（帳號 id 與角色）、從哪裡（IP、User-Agent）、做了什麼（事件類型、對象）、結果（<code>SUCCESS</code>／<code>FAILURE</code>／<code>DENIED</code>）、細節（JSON）。</li>
+  <li>細節先經過 <code>sanitizeForAudit</code>：<code>password</code>、<code>token</code>、<code>code</code>、<code>secret</code>、<code>apiKey</code>、<code>privateKey</code> 等欄位換成 <code>[redacted]</code>，長字串與長陣列截斷，上傳檔案不讀取，整體超過 8 KB 只留摘要。</li>
+  <li>INSERT 到 <code>SecurityEvents</code>。insert trigger 取得 advisory lock，由資料庫決定 id 與時間（<code>clock_timestamp()</code>），讀出前一筆的 hash 作為 <code>prevHash</code>，再計算本筆的 <code>hash</code>。寫入的一方無法自訂 id、時間或 hash。</li>
+  <li>把事件連同 id、hash 以一行 JSON 寫到 stdout。</li>
+  <li>在背景檢查是否需要告警（2.4），不拖慢請求。</li>
+</ol>
+<p><code>record</code> 不會丟出錯誤：資料庫寫入失敗時仍寫出 log 行（<code>"stored": false</code>）並發告警，請求照常完成，避免稽核故障造成服務中斷，又不會無聲遺失事件。</p>
+
+<h3>2.2 防竄改</h3>
+<div class="table-wrap"><table>
+<tr><th>手段</th><th>防住什麼</th><th>限制</th></tr>
+<tr><td>trigger 擋 UPDATE、DELETE、TRUNCATE</td><td>應用程式與一般 SQL 無法修改或刪除事件（包含資料表擁有者，除非先停用 trigger）</td><td>擁有者可以停用或刪除 trigger</td></tr>
+<tr><td>hash chain：<code>hash = sha256(prevHash ‖ 欄位 JSON)</code>（<code>security_event_digest</code>）</td><td>停用 trigger 後改動、刪除或插入中間任何一筆，<code>securityEventChainStatus</code> 會指出第一筆不符的事件</td><td>刪掉最後幾筆，chain 本身看不出來</td></tr>
+<tr><td>每筆事件的 id 與 hash 也寫進集中式日誌</td><td>資料庫被整批改寫或截尾時，可以拿最新的 hash 與集中式日誌比對；集中式日誌不在應用程式的權限範圍內</td><td>要靠日誌平台的保存與存取控制</td></tr>
+</table></div>
+<p>hash 涵蓋 id、時間（UTC，到微秒）、類型、結果、帳號、角色、IP、User-Agent、對象與細節，由資料庫以固定順序組成 JSON 後計算，所以驗證時與寫入時的結果一致，不受應用程式版本影響。</p>
+
+<h3>2.3 記錄的事件</h3>
+<div class="table-wrap"><table>
+<tr><th>類型</th><th>何時</th><th>記錄位置</th></tr>
+<tr><td><code>SIGN_IN_SUCCEEDED</code>、<code>SIGN_IN_FAILED</code>、<code>SIGN_IN_TWO_FACTOR_STARTED</code>、<code>SIGN_IN_TWO_FACTOR_EXPIRED</code></td><td>每次密碼與第二驗證碼的結果（三個登入入口與 <code>verifyTwoFactor</code>），細節含輸入的 email 與入口</td><td><code>SignInThrottle</code>（H3 的集中點）</td></tr>
+<tr><td><code>SIGN_IN_REFUSED_LOCKED</code>、<code>SIGN_IN_LOCK_TRIGGERED</code></td><td>因 email 或 IP 被鎖而拒絕；本次失敗觸發鎖定</td><td><code>SignInThrottle</code></td></tr>
+<tr><td><code>SIGN_OUT</code></td><td>登出</td><td><code>signOut</code></td></tr>
+<tr><td><code>PASSWORD_CHANGED</code></td><td>改密碼（舊密碼錯誤記為 <code>FAILURE</code>）</td><td><code>changePassword</code></td></tr>
+<tr><td><code>PASSWORD_RESET_REQUESTED</code>、<code>PASSWORD_RESET_COMPLETED</code></td><td>申請重設（是否寄出只寫在日誌，不會出現在回應，維持 H3 的防帳號列舉）；用連結設定新密碼</td><td><code>sendResetPasswordEmail</code>、<code>resetPassword</code></td></tr>
+<tr><td><code>ACCOUNT_DELETED</code></td><td>admin 刪除帳號，細節含被刪帳號的角色</td><td><code>deleteAccount</code></td></tr>
+<tr><td><code>APPROVAL_REQUESTED</code>、<code>APPROVAL_APPROVED</code>、<code>APPROVAL_FAILED</code>、<code>APPROVAL_REJECTED</code>、<code>APPROVAL_CANCELLED</code>、<code>APPROVAL_NEEDS_REVIEW</code></td><td>H5 四眼核准的每一步，記錄操作的 admin 與發起人</td><td><code>AdminApprovalService</code></td></tr>
+<tr><td><code>PERMISSIONS_GRANTED</code></td><td>啟動時套用 migration 排入的權限授予</td><td><code>EvaluateService</code></td></tr>
+<tr><td><code>ADMIN_OPERATION</code></td><td>admin 呼叫的<strong>每一個</strong> GraphQL mutation，含參數（去除機密）與結果；回傳錯誤型別或丟錯記為 <code>FAILURE</code>。已有專屬事件的登入、登出、改密碼等不重複記錄</td><td>GraphQL plugin <code>SecurityAuditPlugin</code></td></tr>
+<tr><td><code>ADMIN_DATA_VIEWED</code></td><td>admin 以 <code>VIEW_KYC</code>、<code>VIEW_COMPANIES</code>、<code>VIEW_INVESTORS</code>、<code>VIEW_OFFERINGS</code>、<code>VIEW_ADMINS</code>、<code>VIEW_SECURITY_EVENTS</code> 這些權限通過的查詢（<code>AuthGuard</code> 標記，plugin 記錄）。每 60 秒輪詢的待核准數等查詢不記錄</td><td><code>AuthGuard</code> + plugin</td></tr>
+<tr><td><code>ACCESS_DENIED</code></td><td>已登入的帳號（admin 或客戶）因權限不足被拒（<code>PermissionError</code>）</td><td>plugin</td></tr>
+<tr><td><code>FILE_DOWNLOADED</code></td><td>私有檔案的每次下載與每次拒絕（<code>DENIED</code>）；公開檔案不記錄</td><td><code>/files/:key</code></td></tr>
+</table></div>
+
+<h3>2.4 告警</h3>
+<p>每個告警都寫一行 <code>"log":"security_alert"</code> 到 stdout；設定了 <code>SECURITY_ALERT_EMAILS</code> 時另外寄信（主旨「【DigiQuick】Security alert: …」，內含後台 Security Log 連結）。</p>
+<div class="table-wrap"><table>
+<tr><th>情況</th><th>說明</th></tr>
+<tr><td>admin 從新的 IP 登入</td><td>這位 admin 過去 90 天沒有從這個 IP 成功登入過。以 IP 代替「異地」：沒有接 IP 地理位置服務。需要 <code>TRUST_PROXY</code> 正確設定（H3），否則記到的是 proxy 的 IP</td></tr>
+<tr><td>登入被鎖定</td><td>同一 email 連續失敗觸發鎖定（admin 與客戶都會告警）</td></tr>
+<tr><td>權限、admin 帳號或 2FA 設定變更</td><td>四眼核准後執行了 <code>PERMISSION_CREATE</code>、<code>PERMISSION_UPDATE</code>、<code>ADMIN_ACCOUNT_CREATE</code>、<code>TWO_FACTOR_METHOD_UPDATE</code>、<code>TOTP_RESET</code></td></tr>
+<tr><td>核准的操作結果不明</td><td><code>APPROVAL_NEEDS_REVIEW</code>，要人工對帳</td></tr>
+<tr><td>啟動時授予權限、刪除 admin 帳號</td><td></td></tr>
+<tr><td>事件寫不進資料庫</td><td>log 行是唯一的紀錄</td></tr>
+</table></div>
+<p>短時間大量失敗、跨帳號的密碼噴灑、admin 反覆被拒、大量查看客戶資料等要看整體趨勢的告警，交給日誌平台（第 7 節）。</p>
+
+<h3>2.5 後台 Security Log 頁</h3>
+<ul>
+  <li>需要新權限 <code>VIEW_SECURITY_EVENTS</code>。migration 把它排入 <code>PendingAdminActionGrants</code>，main 啟動時自動授予<strong>所有持有 <code>MANAGE_PERMISSIONS</code> 的權限</strong>；新環境的 Super Admin 預設就有。</li>
+  <li>沒有這個權限的 admin 看不到側欄連結，頁面也不會送出查詢（後台遇到 <code>PermissionError</code> 會登出，所以要先擋）。</li>
+  <li>可依事件分類、結果、帳號 id、IP、時間區間篩選，一次 50 筆，可往前翻頁；每筆可展開細節、User-Agent 與 hash。</li>
+  <li>「VERIFY CHAIN」重算所有事件的 hash，顯示是否完整、最新一筆的 id 與 hash（可與集中式日誌比對），或第一筆不符的事件。</li>
+  <li>查看這一頁本身也會記錄為 <code>ADMIN_DATA_VIEWED</code>。</li>
+</ul>
+
+<h2>3. 修改內容</h2>
+<h3>3.1 digiquick-api</h3>
+<ul>
+  <li>新模組 <code>core/security-event/</code>：
+    <ul>
+      <li><code>models/security-event.ts</code>：事件類型、結果、<code>actorOf</code>／<code>sourceOf</code></li>
+      <li><code>repositories/security-event.repo.ts</code>：insert、列表（篩選與以 id 往前翻頁）、<code>verifyChain</code>、新 IP 判斷</li>
+      <li><code>services/security-audit.ts</code>、<code>services/security-alerter.ts</code>、<code>services/sanitize.ts</code></li>
+      <li><code>graphql/security-audit.plugin.ts</code>：Apollo plugin，在每個最上層欄位解析完後記錄</li>
+      <li><code>resolvers/security-event.resolver.ts</code>：<code>securityEvents</code>、<code>securityEventChainStatus</code></li>
+      <li><code>security-event.module.ts</code>（global）、<code>security-event-api.module.ts</code>（resolver 與 plugin，放在 <code>app.module</code> 最後，<code>api.graphql</code> 的順序不變）</li>
+    </ul></li>
+  <li><code>database/migrations/1789000022000-AddSecurityEvents.ts</code>、<code>database/entities/security-event.ts</code>；<code>AdminAction.VIEW_SECURITY_EVENTS</code>。</li>
+  <li><code>common/graphql/auth.ts</code>：<code>AUDITED_VIEW_ACTIONS</code>，通過時標記查詢；<code>common/misc/context.ts</code>：<code>userAgent</code>、<code>auditedViews</code>。</li>
+  <li>寫入事件：<code>sign-in-throttle.ts</code>（三個登入入口與 <code>verifyTwoFactor</code> 多傳 User-Agent）、<code>mutation.sign-out.ts</code>、<code>mutation.change-password.ts</code>、<code>mutation.reset-password.ts</code>（<code>resetPassword</code> 改為回傳帳號）、<code>mutation.send-reset-password.email.ts</code>、<code>mutation.delete-account.ts</code>、<code>admin-approval-service.ts</code>（<code>Approver</code> 多帶來源 IP）、<code>file-download.controller.ts</code>、<code>evaluate-service.ts</code>（<code>applyPendingGrants</code> 改為回傳 <code>{ grants, admins }</code>）。</li>
+  <li>環境變數：<code>SECURITY_ALERT_EMAILS</code>（選填，逗號分隔；格式不對時啟動失敗）。</li>
+  <li><code>api.graphql</code>：只加入 H6 的部分（以 v2/develop 與本分支各自產生的 schema 做三方合併，再確認只有 H6 的定義改變）。</li>
+</ul>
+<h3>3.2 digiquick-admin</h3>
+<ul>
+  <li><code>utils/hooks/types.ts</code>：以本分支 API 產生的 schema 執行 codegen（同一流程對 v2/develop 的 schema 產生的結果與目前 commit 的檔案完全相同）。</li>
+  <li>新增 <code>pages/securityEvents/index.tsx</code>、<code>components/SecurityEvent/SecurityEventList.tsx</code>、<code>utils/securityEvent.ts</code>、<code>utils/hooks/queries/useSecurityEvents.ts</code>。</li>
+  <li><code>SideBar.tsx</code>：ADMIN USER 下的「Security Log」，只對有權限的 admin 顯示；權限表單與 <code>en.json</code> 加上 <code>VIEW_SECURITY_EVENTS</code>（「View Security Log」）。</li>
+</ul>
+<p>GraphQL 只有新增，沒有改變既有欄位或回傳型別，API 可以先於後台上線。</p>
+
+<h2>4. 測試</h2>
+<div class="table-wrap"><table>
+<tr><th>項目</th><th>結果</th></tr>
+<tr><td>新整合測試 <code>core/security-event/test/security-event.integration.spec.ts</code>（<code>SECURITY_EVENT_IT_DATABASE_URL</code>，資料庫名稱須以 <code>_it</code> 結尾，會重建 schema）</td><td class="ok">11 passed。涵蓋：
+  <ul>
+    <li>寫入、去除機密、log 行帶相同的 id 與 hash</li>
+    <li>20 筆同時寫入仍依 id 順序串成 chain，<code>verifyChain</code> 完整</li>
+    <li>UPDATE、DELETE、TRUNCATE 被拒；寫入時自訂 id、時間、hash 無效</li>
+    <li>資料庫寫入失敗：仍寫 log（<code>stored: false</code>）並寄告警，不丟錯</li>
+    <li>告警：新 IP 只寄一次、客戶登入不寄、鎖定、權限變更、業務核准不寄、未設定收件人時只寫 log</li>
+    <li>四眼核准的請求與核准事件（含核准者 IP）與告警</li>
+    <li>列表的篩選、翻頁與帳號 email</li>
+    <li>停用 trigger 後改一筆，<code>verifyChain</code> 指出那一筆</li>
+  </ul></td></tr>
+<tr><td>單元測試 <code>security-audit.plugin.spec.ts</code>、<code>sanitize.spec.ts</code>、<code>file-download.controller.spec.ts</code></td><td class="ok">passed。plugin 的 mutation／查詢／拒絕判斷，機密欄位名稱，私有檔案下載與拒絕的紀錄</td></tr>
+<tr><td><code>sign-in-throttle.integration.spec.ts</code> 新增「每個登入步驟寫入安全日誌」</td><td class="ok">成功、5 次失敗、觸發鎖定、鎖定中被拒，依序寫入，帶 IP 與帳號，不含密碼</td></tr>
+<tr><td>受影響的既有測試（account、admin-approval、notification）</td><td class="ok">全部 passed（131 個）。<code>notification</code> 的待授予數由 4 改為 5（多了 <code>VIEW_SECURITY_EVENTS</code>）</td></tr>
+<tr><td>全部 jest（所有 <code>*_IT_DATABASE_URL</code> 與 mockserver <code>origin/main</code>）</td><td>625 個測試中 622 passed。另外 3 個失敗：
+  <ul>
+    <li><code>cmtat-setup</code> 的「v0.11 migration」測試：它固定退回幾個 migration，每加一個 migration 就會對不上，在 <code>v2/develop</code> 上原本就失敗。這次它也實際執行了 H6 migration 的 <code>down()</code>，沒有錯誤。</li>
+    <li><code>vault-onboarding</code>、<code>vault-deposit</code> 各 1 個：與其他測試同時跑時失敗；清掉 mockserver 的 <code>data/</code> 後單獨執行 <code>core/vault-onboarding</code>（24/24）與 <code>core/vault-deposit</code>（29/29）全部 passed。</li>
+  </ul></td></tr>
+<tr><td>實際啟動 API（本機 Postgres，空白資料庫）以 GraphQL 操作</td><td class="ok">
+  <ul>
+    <li>Alice 打錯密碼、登入成功 → <code>SIGN_IN_FAILED</code>、<code>SIGN_IN_SUCCEEDED</code></li>
+    <li>Alice 查 <code>customers</code> → <code>ADMIN_DATA_VIEWED</code>；查 <code>awaitingAdminApprovalCount</code> → 不記錄</li>
+    <li>只有 Viewer 權限的 Carol 查 <code>admins</code>、<code>securityEvents</code> → 兩筆 <code>ACCESS_DENIED</code></li>
+    <li>Alice <code>createPermission</code> → <code>APPROVAL_REQUESTED</code> + <code>ADMIN_OPERATION</code>；Alice 核准自己 → <code>ADMIN_OPERATION</code> <code>FAILURE</code>；Bob 核准 → <code>APPROVAL_APPROVED</code>，並產生「Access changed: PERMISSION_CREATE」與 Bob「新 IP 登入」兩個告警</li>
+    <li>登出 → <code>SIGN_OUT</code>；<code>securityEventChainStatus</code> → intact</li>
+  </ul></td></tr>
+<tr><td>digiquick-api <code>tsc</code>、<code>yarn lint</code>、<code>yarn build main</code>、<code>yarn build listener</code>；改動檔案跑 eslint</td><td class="ok">通過。<code>yarn lint</code> 只檢查 <code>apps/</code>，所以另外對所有改動與新增的檔案跑 eslint，0 錯誤、0 警告</td></tr>
+<tr><td>digiquick-admin <code>eslint --max-warnings 0</code>、<code>tsc</code>、<code>yarn lint</code>、<code>yarn build</code></td><td class="ok">通過；<code>/securityEvents</code> 有產生頁面</td></tr>
+</table></div>
+<div class="note">後台畫面只確認了型別檢查與建置，尚未在瀏覽器實際點過；建議在 dev 環境用一位有 <code>MANAGE_PERMISSIONS</code> 與一位沒有的 admin 各看一次 Security Log。</div>
+
+<h2>5. 執行測試</h2>
+<pre><code>SECURITY_EVENT_IT_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/digiquick_security_event_it \
+yarn test core/security-event
+
+SIGN_IN_IT_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/digiquick_sign_in_it \
+yarn test core/account/test/sign-in-throttle</code></pre>
+
+<h2>6. 上線注意</h2>
+<ul>
+  <li>DB migration：<code>1789000022000-AddSecurityEvents</code>（main app 啟動時自動執行）。需要 PostgreSQL 11 以上（使用內建的 <code>sha256()</code>）。</li>
+  <li>新環境變數 <code>SECURITY_ALERT_EMAILS</code>（選填）：收告警的信箱，逗號分隔，例如資安負責人與營運主管。未設定時告警只寫 log。寄信沿用現有的 Mailgun 設定。</li>
+  <li>確認 <code>TRUST_PROXY</code> 已正確設定（H3）；否則事件裡的 IP 是 proxy 的 IP，「新 IP 登入」告警也會失準。</li>
+  <li><strong>集中式日誌</strong>：dev、stg 的 log 已在 Grafana（namespace <code>dqv2-dev</code>、<code>dqv2-stg</code>，container <code>dq-api</code>）。正式環境在 AWS 香港、不在 Grafana，需要有 prod 權限的同事確認 <code>dq-api</code> 的 stdout 有送到集中式日誌（例如 CloudWatch Logs），並設定與第 7 節相同的告警與保存期限。</li>
+  <li><strong>保存期限</strong>：程式不刪除任何事件。保存年限依《證券及期貨（備存紀錄）規則》與內部政策，由合規決定後套用在集中式日誌與資料庫備份。</li>
+  <li><strong>建議（不在本次程式範圍）</strong>：正式環境讓應用程式的資料庫帳號不是 <code>SecurityEvents</code> 的擁有者，並 <code>REVOKE UPDATE, DELETE, TRUNCATE</code>，migration 改用另一個擁有者帳號執行；這樣應用程式帳號連停用 trigger 都做不到。</li>
+  <li>效能：所有事件共用一個 advisory lock 依序寫入，每筆一次 INSERT。登入相關事件在請求內寫入；GraphQL plugin 的事件在背景寫入，不延遲回應。以目前的流量沒有問題；資料量會隨 admin 查詢持續成長，<code>occurredAt</code>、類型、帳號都有索引。</li>
+  <li>後台前端要在 API 部署到 dev 之後執行 <code>yarn codegen</code>；本 PR 的 <code>types.ts</code> 應與 dev 上的結果相同。</li>
+  <li>驗收：上線後到 Security Log 按「VERIFY CHAIN」應為 intact；用另一台電腦登入 admin，設定的信箱應收到「Admin signed in from a new IP」。</li>
+</ul>
+
+<h2>7. Grafana（Loki）告警規則建議</h2>
+<p>每筆事件是一行 JSON，可以用 <code>| json</code> 解析。以下以 stg 為例，dev 把 namespace 換成 <code>dqv2-dev</code>；門檻依實際流量調整。</p>
+<div class="table-wrap"><table>
+<tr><th>告警</th><th>LogQL</th><th>建議條件</th></tr>
+<tr><td>API 發出的安全告警</td><td><code>sum(count_over_time({namespace="dqv2-stg", container="dq-api"} |= `"log":"security_alert"` [5m]))</code></td><td>&gt; 0</td></tr>
+<tr><td>事件沒寫進資料庫</td><td><code>sum(count_over_time({namespace="dqv2-stg", container="dq-api"} |= `"log":"security_event"` |= `"stored":false` [5m]))</code></td><td>&gt; 0</td></tr>
+<tr><td>短時間大量登入失敗（密碼噴灑）</td><td><code>sum(count_over_time({namespace="dqv2-stg", container="dq-api"} |= `"log":"security_event"` | json | type="SIGN_IN_FAILED" [10m]))</code></td><td>&gt; 50</td></tr>
+<tr><td>同一 IP 大量失敗</td><td><code>sum by (ip) (count_over_time({namespace="dqv2-stg", container="dq-api"} |= `"log":"security_event"` | json | type="SIGN_IN_FAILED" [15m]))</code></td><td>&gt; 20</td></tr>
+<tr><td>同一帳號反覆權限不足</td><td><code>sum by (actorAccountId) (count_over_time({namespace="dqv2-stg", container="dq-api"} |= `"log":"security_event"` | json | type="ACCESS_DENIED" [15m]))</code></td><td>&gt; 5</td></tr>
+<tr><td>admin 大量查看客戶資料</td><td><code>sum by (actorAccountId) (count_over_time({namespace="dqv2-stg", container="dq-api"} |= `"log":"security_event"` | json | type="ADMIN_DATA_VIEWED" [1h]))</code></td><td>&gt; 300</td></tr>
+<tr><td>大量私有檔案下載或被拒</td><td><code>sum by (actorAccountId) (count_over_time({namespace="dqv2-stg", container="dq-api"} |= `"log":"security_event"` | json | type="FILE_DOWNLOADED" [1h]))</code></td><td>&gt; 100</td></tr>
+</table></div>
+
+<h2>8. 不在本次範圍</h2>
+<ul>
+  <li>客戶與第三方的一般 mutation 不逐筆記錄（只記登入、密碼、權限不足、私有檔案下載）。</li>
+  <li>listener app 不寫事件。</li>
+  <li>直接推送到外部 SIEM：目前靠日誌平台收集 stdout。</li>
+  <li>IP 地理位置判斷「異地登入」：目前以「90 天內沒用過的 IP」代替。</li>
+  <li>告警寄信的頻率限制：每次鎖定、每次權限變更各寄一封；遭大規模攻擊時信件會多，屆時以日誌平台的告警為主。</li>
+  <li>定期把最新 hash 存到資料庫以外的地方（例如每日寄出或寫入 WORM 儲存）作為錨點：目前靠集中式日誌裡每筆事件的 hash。</li>
+</ul>
+
+<footer>由 Claude Code 依程式碼修改與實際測試結果撰寫。檔案位置以 digiquick-api 與 digiquick-admin 分支 <code>feature/h6-security-audit-log</code> 為準。</footer>
+
+</main>
+</body>
+</html>
