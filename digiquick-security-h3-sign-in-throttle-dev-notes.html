@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick 安全修正 H3：登入暴力破解防護與防止帳號列舉開發文檔</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --bad: #cf222e; --bad-bg: #ffebe9;
+    --mid: #bc4c00; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --bad: #f85149; --bad-bg: #2d1214;
+      --mid: #db6d28; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--ok); font-weight: 600; } .no { color: var(--bad); font-weight: 600; }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .summary { border-left: 4px solid var(--ok); background: var(--ok-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick 安全修正 H3：登入暴力破解防護與防止帳號列舉開發文檔</h1>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H3」 · digiquick-api 分支 <code>fix/login-brute-force-protection</code>（自 <code>origin/v2/develop</code> <code>1929587</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/71">digiquick-api#71</a>）· 前端不需修改</p>
+
+<div class="summary"><strong>結論：</strong>同一個 email 地址 15 分鐘內登入失敗 5 次（密碼錯或第二驗證碼錯都算）就暫時鎖定，鎖定期間連正確密碼也不檢查，並寄信通知帳號本人。設定 <code>TRUST_PROXY</code> 後，同一個來源 IP 15 分鐘內失敗 30 次也會鎖定。每次登入嘗試都記錄在新資料表 <code>SignInAttempts</code>，供監控與追查（H6 的一部分）。登入對不存在的帳號回相同結果、花相同時間；重設密碼一律回 Success，同一帳號每小時最多寄 3 封。新增 migration <code>1789000020000-AddSignInAttempts</code>、選填環境變數 <code>TRUST_PROXY</code>，GraphQL schema 不變。</div>
+
+<h2>1. 問題</h2>
+<ul>
+  <li>應用程式沒有任何限流：登入失敗沒有計數、鎖定或延遲，可以對 admin 帳號無限猜密碼或撞庫。</li>
+  <li>2FA 每個驗證挑戰限 5 次，但輸入正確密碼就能開新挑戰，等於驗證碼也可以無限猜。</li>
+  <li>帳號列舉：<code>sendResetPasswordEmail</code> 對不存在的 email 回 <code>AccountNotFoundError</code>；登入時不存在的帳號不做 argon2 驗證就直接回錯誤，回應時間比存在的帳號短很多。</li>
+  <li>沒有失敗登入紀錄可以監控。</li>
+</ul>
+
+<h2>2. 規則</h2>
+<div class="table-wrap"><table>
+<tr><th>項目</th><th>規則</th><th>常數（<code>core/account/models/sign-in-attempt.ts</code>）</th></tr>
+<tr><td>email 鎖定</td><td>15 分鐘內、自上次<strong>完成登入</strong>以來失敗 5 次即鎖定。鍵是輸入的 email（去空白、轉小寫），不論帳號是否存在，所以鎖定行為本身不洩露帳號是否存在。</td><td><code>SIGN_IN_MAX_FAILURES = 5</code>、<code>SIGN_IN_WINDOW_MS = 15 分鐘</code></td></tr>
+<tr><td>IP 鎖定</td><td>同一來源 IP 15 分鐘內失敗 30 次（跨所有 email，防密碼噴灑）即鎖定。只在設定 <code>TRUST_PROXY</code> 時啟用；完成登入不會重設 IP 的計數。</td><td><code>SIGN_IN_MAX_FAILURES_PER_IP = 30</code></td></tr>
+<tr><td>算失敗的</td><td>密碼錯、帳號不存在、正確密碼但登入錯的入口（例如客戶帳號登入後台）、第二驗證碼錯，以及還在檢查中的嘗試</td><td><code>FAILING_RESULTS</code></td></tr>
+<tr><td>不算失敗的</td><td>鎖定中被拒的嘗試（否則會永遠鎖住）、驗證挑戰過期、伺服器錯誤（例如驗證碼 email 寄不出）</td><td></td></tr>
+<tr><td>解除</td><td>滑動視窗：最舊的一筆失敗超過 15 分鐘就少算一次，可以再試。沒有人工解鎖；忘記密碼可以走重設密碼（不受登入鎖定影響）。</td><td></td></tr>
+<tr><td>完成登入</td><td>設定了 session cookie 才算（不需 2FA 時是密碼正確；需 2FA 時是驗證碼正確）。只有正確密碼、還沒過 2FA 不會重設計數，所以知道密碼的人猜驗證碼也會被鎖。</td><td></td></tr>
+<tr><td>重設密碼信</td><td>同一帳號 1 小時內最多 3 封，超過靜默略過（回應仍是 Success）。</td><td><code>PASSWORD_RESET_MAX_EMAILS_PER_HOUR = 3</code></td></tr>
+</table></div>
+
+<h2>3. 修改內容（digiquick-api）</h2>
+<div class="table-wrap"><table>
+<tr><th>檔案</th><th>修改</th></tr>
+<tr><td><code>database/migrations/1789000020000-AddSignInAttempts.ts</code>、<code>database/entities/sign-in-attempt.ts</code></td><td>新資料表 <code>SignInAttempts</code>：<code>email</code>（鎖定鍵）、<code>accountId</code>、<code>portal</code>（ADMIN／CUSTOMER／THIRD_PARTY）、<code>ip</code>、<code>result</code>、<code>twoFactor</code>（是否為驗證碼）、<code>createdAt</code>；索引 <code>(email, createdAt)</code>、<code>(ip, createdAt)</code>。</td></tr>
+<tr><td><code>core/account/models/sign-in-attempt.ts</code></td><td>規則常數、<code>SignInAttemptResult</code>、<code>TooManySignInAttemptsError</code>。</td></tr>
+<tr><td><code>core/account/repositories/sign-in-attempt.repo.ts</code></td><td>原生 SQL：新增、結案、計算 email／IP 還要鎖多久、最近一小時的重設密碼信數。</td></tr>
+<tr><td><code>core/account/services/sign-in-throttle.ts</code></td><td><code>begin</code>：先記錄為 PENDING，再檢查 IP 與 email 是否鎖定，鎖定就丟 <code>TooManySignInAttemptsError</code>，不檢查密碼或驗證碼。<code>failed</code>：記為失敗；若這次剛好造成鎖定，記 warn log 並寄信通知帳號（大小寫不同也找得到帳號；寄信失敗只記 log）。</td></tr>
+<tr><td><code>core/account/services/sign-in-service.ts</code></td><td><code>findActiveAccount</code> 改為 <code>checkPassword({ email, password, portal, ip })</code>：經過 throttle；帳號不存在、已刪除、未啟用、入口不對時，用一個隨機密碼的 argon2 hash 驗證，耗時與真帳號相同。<code>settle</code> 記錄之後的結果。</td></tr>
+<tr><td><code>mutation.sign-in-admin.ts</code>／<code>-customer.ts</code>／<code>-third-party.ts</code></td><td>改用 <code>checkPassword</code>，依結果記 <code>TWO_FACTOR_STARTED</code>、<code>SUCCEEDED</code>、<code>FAILED</code> 或 <code>ERROR</code>。</td></tr>
+<tr><td><code>mutation.verify-two-factor.ts</code></td><td>驗證碼也經過 throttle（鍵是帳號的 email）：鎖定中不檢查驗證碼；錯的碼記 <code>TWO_FACTOR_FAILED</code>；成功記 <code>SUCCEEDED</code>。</td></tr>
+<tr><td><code>mutation.send-reset-password.email.ts</code></td><td>一律立即回 Success，查帳號與寄信改在背景執行，回應內容與時間都不透露帳號是否存在；每帳號每小時最多 3 封；已刪除帳號不寄。<code>AccountNotFoundError</code> 型別保留在 union 中（不再回傳），schema 與前端型別不變。</td></tr>
+<tr><td><code>core/email/templates/account.sign-in-locked.ts</code></td><td>鎖定通知信：「登入失敗 5 次，暫停最多 15 分鐘；若非本人請重設密碼並聯絡我們」。</td></tr>
+<tr><td><code>common/misc/context.ts</code></td><td><code>Ctx.ip</code> = <code>req.ip</code>。</td></tr>
+<tr><td><code>apps/main/src/configs/trust-proxy.ts</code>、<code>main.ts</code>、<code>envs.ts</code>、<code>global-providers.ts</code>、<code>README.md</code></td><td><code>TRUST_PROXY</code> → Express <code>trust proxy</code>；有設定時開啟 IP 鎖定；未設定時啟動記 warn。</td></tr>
+<tr><td><code>core/offering/test/settlement.integration.spec.ts</code></td><td>既有問題順手修正：「migration backfill」測試寫死回滾 7 個 migration，2FA 加了 3 個 migration 後就已失敗（在 <code>v2/develop</code> 上也失敗）；改為回滾到 <code>RegisterEntries</code> 消失為止。</td></tr>
+</table></div>
+
+<h3>使用者看到什麼</h3>
+<p>鎖定時 API 丟出 GraphQL 錯誤，而不是新增 union 型別：</p>
+<pre><code>{ "errors": [{ "message": "Too many failed sign-in attempts. Try again in 15 minutes.",
+    "extensions": { "code": "TOO_MANY_SIGN_IN_ATTEMPTS", "retryAfterSeconds": 900 } }] }</code></pre>
+<p>兩個前端的登入與驗證碼 mutation 都有 <code>onError: error =&gt; toast.error(error.message)</code>，所以會直接顯示這段訊息，前端不需修改。若新增 union 型別，前端不認得的 <code>__typename</code> 會什麼都不顯示，而且要改 schema、跑 codegen。</p>
+<p>重設密碼：不存在的 email 原本前端顯示「Incorrect user account」，現在一律顯示成功（客戶網站會開「已寄出」的說明視窗）。這是刻意的，避免列舉。</p>
+
+<h3>同時送出大量請求</h3>
+<p>每次嘗試先寫入一筆 PENDING，再只計算 id 比自己小的紀錄（包括還在檢查中的），所以同時送出的大量嘗試不會全部在計數前通過。測試同時送 20 次錯密碼，只有約 5 次被實際檢查（允許因交易提交時間差多幾次），其餘直接被鎖定拒絕。不用資料庫鎖，避免大量請求佔滿連線池。</p>
+
+<h2>4. 部署設定：<code>TRUST_PROXY</code></h2>
+<p>API 在 dev／stg 前面有 Traefik（k8s ingress），正式環境在 AWS 香港，架構未記載。沒有 <code>trust proxy</code> 時 <code>req.ip</code> 是 proxy 的位址，所有使用者看起來來自同一個 IP，IP 鎖定會把所有人一起擋掉，所以<strong>未設定時不做 IP 鎖定</strong>，只做 email 鎖定（啟動 log 會提示）。</p>
+<div class="table-wrap"><table>
+<tr><th>值</th><th>意義</th></tr>
+<tr><td>未設定</td><td>不鎖 IP；<code>SignInAttempts.ip</code> 記的是 proxy 位址</td></tr>
+<tr><td><code>1</code>、<code>2</code>…</td><td>API 前面有幾層會附加 <code>X-Forwarded-For</code> 的 proxy；客戶端 IP 取右邊數來第 N 個。例如只有 Traefik 為 <code>1</code>；ALB → Traefik 為 <code>2</code></td></tr>
+<tr><td><code>false</code></td><td>沒有 proxy，用連線位址</td></tr>
+<tr><td>位址／CIDR，逗號分隔，或 <code>loopback</code>、<code>uniquelocal</code></td><td>信任這些位址的 proxy</td></tr>
+<tr><td><code>true</code></td><td><strong>拒絕啟動</strong>：會信任最左邊、由客戶端自己寫的 <code>X-Forwarded-For</code>，攻擊者可隨意換 IP</td></tr>
+</table></div>
+<div class="note">設定值必須符合實際的 proxy 層數：設太大會讀到客戶端自填的值（可繞過 IP 鎖定），設太小會讀到 proxy 位址（所有人共用一個 IP，30 次失敗就擋住所有人）。請有部署權限的同事確認 dev／stg／prod 各有幾層 proxy，設定後到 <code>SignInAttempts</code> 看 <code>ip</code> 欄是否為真實客戶端 IP。</div>
+
+<h2>5. 監控與紀錄（H6 的一部分）</h2>
+<ul>
+  <li><code>SignInAttempts</code> 保留每次登入與驗證碼嘗試（誰、何時、從哪裡、結果），程式不會刪除。資料量隨登入次數成長，保存年限與清理方式待 H6 一併訂定。</li>
+  <li>鎖定時記 warn log（email 已遮罩，例如 <code>o***s@it.test</code>）：<code>Address … locked for 900s after 5 failed sign-ins (account 1)</code>、<code>Sign-in refused: address … is locked</code>、<code>Sign-in refused: IP … is locked</code>，可在 Grafana 設告警。</li>
+  <li>常用查詢：
+<pre><code>-- 最近一小時失敗最多的 email
+SELECT "email", count(*) FROM "SignInAttempts"
+ WHERE "result" IN ('FAILED','TWO_FACTOR_FAILED') AND "createdAt" &gt; now() - interval '1 hour'
+ GROUP BY 1 ORDER BY 2 DESC LIMIT 20;
+-- 最近一天被鎖定拒絕的次數（依 IP）
+SELECT "ip", count(*) FROM "SignInAttempts"
+ WHERE "result" IN ('LOCKED','IP_LOCKED') AND "createdAt" &gt; now() - interval '1 day'
+ GROUP BY 1 ORDER BY 2 DESC;</code></pre></li>
+</ul>
+
+<h2>6. 測試</h2>
+<p>Node 16.20.2、本機 Postgres 13。</p>
+<div class="table-wrap"><table>
+<tr><th>項目</th><th>結果</th></tr>
+<tr><td><code>yarn lint</code>、改動檔案的 eslint</td><td><span class="ok">通過</span>（剩下的 warning 都在未改動的既有程式碼）</td></tr>
+<tr><td><code>yarn build main</code>、<code>yarn build listener</code></td><td><span class="ok">通過</span></td></tr>
+<tr><td><code>yarn test</code>，14 個 <code>*_IT_DATABASE_URL</code> 整合測試全部指向本機資料庫</td><td><span class="ok">44 個 suite、483 個測試通過</span>；5 個需要 <code>VAULT_IT_MOCKSERVER_DIR</code> 的 suite 跳過</td></tr>
+<tr><td>上述 5 個 mockserver 整合測試（external-address、cmtat-setup、vault-onboarding、vault-deposit、vault-mockserver）</td><td><span class="no">66 個失敗、20 個通過</span>，與本次修改無關：本機 mockserver 在 <code>feature/chain-conflux-testnet</code> 分支，不是 <code>main</code>；以 external-address 對照，沒有本次修改的 <code>v2/develop</code> 也是同樣 4 個失敗、5 個通過。這 5 個 suite 都不經過登入程式碼。</td></tr>
+<tr><td>新增 <code>core/account/test/sign-in-throttle.integration.spec.ts</code>（<code>SIGN_IN_IT_DATABASE_URL</code>）</td><td><span class="ok">15 個通過</span>，連跑 3 次穩定</td></tr>
+<tr><td>新增 <code>apps/main/src/configs/trust-proxy.spec.ts</code></td><td><span class="ok">3 個通過</span></td></tr>
+<tr><td>本機啟動 build 結果（<code>TRUST_PROXY=1</code>）實測</td><td>5 次錯密碼回 <code>InvalidSignInInputError</code>，第 6 次用正確密碼回 <code>TOO_MANY_SIGN_IN_ATTEMPTS</code>（<code>retryAfterSeconds: 900</code>）；<code>ip</code> 欄是 <code>X-Forwarded-For</code> 的值；通知信寄送失敗（測試用無效 Mailgun key）只記 error log；重設密碼對存在與不存在的 email 都回 Success</td></tr>
+</table></div>
+<p>整合測試涵蓋：5 次錯密碼後鎖定且不再檢查密碼、只寄一封通知；不存在的 email 同樣鎖定、同樣做 argon2、不寄信；大小寫不同共用鎖定並通知正確帳號；錯入口算失敗；超過 15 分鐘可再試；完成登入後重新計數；20 個同時請求；IP 鎖定（及未啟用時不鎖）；錯的驗證碼算入鎖定、鎖定後正確驗證碼也被拒；完成 2FA 才重設計數；驗證碼 email 寄不出不算失敗；紀錄 IP 與帳號；重設密碼立即回 Success、每小時 3 封、過一小時可再寄。</p>
+<pre><code>SIGN_IN_IT_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/digiquick_sign_in_it \
+  yarn test core/account/test/sign-in-throttle</code></pre>
+
+<h2>7. 上線注意</h2>
+<ul>
+  <li><strong>資料庫 migration</strong>：<code>1789000020000-AddSignInAttempts</code>，新增資料表，不改既有資料，可直接執行；down 會刪除整張表（連同紀錄）。</li>
+  <li><strong>環境變數</strong>：新增選填 <code>TRUST_PROXY</code>，見第 4 節。不設也能上線，只是沒有 IP 鎖定。</li>
+  <li><strong>使用者影響</strong>：輸錯 5 次會被暫停 15 分鐘並收到通知信；重設密碼不再提示帳號不存在。客服需要知道這兩點。</li>
+  <li>前端、GraphQL schema 都不變。</li>
+</ul>
+
+<h2>8. 不在本次範圍</h2>
+<ul>
+  <li><strong>註冊流程仍可列舉</strong>：<code>applyForNewCustomerAccount</code> 對已註冊的 email 回 <code>EmailAlreadyExistsError</code>。要改成「一律提示請查看信箱、已註冊者收到提醒信」，需要前端一起改。</li>
+  <li>CAPTCHA 或逐次加長延遲：目前用固定門檻鎖定。</li>
+  <li>admin 手動解鎖、查看鎖定狀態的後台介面。</li>
+  <li>重設密碼信的每小時上限在大量同時請求時可能多寄幾封（先計數再寫入，未加鎖）。</li>
+  <li><code>SignInAttempts</code> 的保存年限與清理、送到集中式日誌／SIEM：屬於 H6。</li>
+</ul>
+
+<footer>由 Claude Code 依程式碼修改與實際測試結果撰寫。檔案位置以 digiquick-api 分支 <code>fix/login-brute-force-protection</code> 為準。</footer>
+
+</main>
+</body>
+</html>

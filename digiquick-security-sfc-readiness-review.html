@@ -121,6 +121,7 @@
   <dt>現況</dt><dd>應用程式內沒有任何限流（只有呼叫 Aegis 的限流器），登入失敗沒有計數、鎖定或延遲；重設密碼對不存在的 email 回 <code>AccountNotFoundError</code>，可確認哪些 email 是客戶或 admin。</dd>
   <dt>影響</dt><dd>可對 admin 帳號做密碼猜測或撞庫；配合 H1 沒有 2FA，風險更高。</dd>
   <dt>建議</dt><dd>依帳號與來源 IP 限流並在多次失敗後暫時鎖定、通知使用者；重設密碼一律回相同訊息；保留失敗登入紀錄供監控（見 H6）。</dd>
+  <dt>狀態</dt><dd>修正中：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/71">digiquick-api#71</a>（分支 <code>fix/login-brute-force-protection</code>），做法與測試見 <a href="digiquick-security-h3-sign-in-throttle-dev-notes.html">H3 開發文檔</a>。註冊流程（<code>applyForNewCustomerAccount</code> 回 <code>EmailAlreadyExistsError</code>）仍可列舉，未在本次修正。</dd>
 </dl>
 </div>
 
