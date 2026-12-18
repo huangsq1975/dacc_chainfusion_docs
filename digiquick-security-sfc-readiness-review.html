@@ -138,6 +138,7 @@
     數字是 yarn 依依賴路徑計算的通報數，同一套件會重複計算；每一項是否實際可被利用需逐項判斷（例如 Next.js 圖片最佳化的漏洞在 <code>images.unoptimized</code> 下影響較小）。</dd>
   <dt>影響</dt><dd>停止支援的執行環境不再有安全修補，監管檢查與滲透測試一定會指出。</dd>
   <dt>建議</dt><dd>升級到受支援的 Node LTS、NestJS、Apollo Server、TypeORM、Next.js；CI 加入依賴漏洞掃描並對嚴重／高風險擋下合併；建立定期修補流程與 SBOM。</dd>
+  <dt>狀態</dt><dd>分三階段修正。第一階段（API：Node.js 24、不需框架大版本即可修的漏洞、CI 依賴漏洞檢查）修正中：分支 <code>fix/h4-node24-dependency-vulns</code>，API 正式依賴的獨立漏洞從嚴重 9／高 94 降到嚴重 1／高 2，做法、剩餘項目的評估與測試見 <a href="digiquick-security-h4-node24-dependency-vulns-dev-notes.html">H4 開發文檔</a>。第二階段（NestJS、Apollo Server 4、TypeORM 0.3）與第三階段（兩個前端的 Next.js）尚未開始。</dd>
 </dl>
 </div>
 
