@@ -43,7 +43,7 @@
 <main>
 
 <h1>DigiQuick 安全修正 H5：高風險操作的四眼原則（核准佇列）開發文檔</h1>
-<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H5」 · digiquick-api 分支 <code>feature/h5-four-eyes-approvals</code>（自 <code>origin/v2/develop</code> <code>302bef0</code>）· digiquick-admin 分支 <code>feature/h5-four-eyes-approvals</code>（自 <code>origin/v2/develop</code> <code>4ab0e43</code>）</p>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H5」 · digiquick-api 分支 <code>feature/h5-four-eyes-approvals</code>（自 <code>origin/v2/develop</code> <code>302bef0</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/73">digiquick-api#73</a>）· digiquick-admin 分支 <code>feature/h5-four-eyes-approvals</code>（自 <code>origin/v2/develop</code> <code>4ab0e43</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/136">digiquick-admin#136</a>）</p>
 
 <div class="summary"><strong>結論：</strong>新增通用的「核准佇列」。會改變持有人、發出或銷毀代幣、向冷錢包登記地址或申報存入、改變權限或登入安全設定的 12 個 mutation，改為只建立一筆「待核准請求」（<code>AdminApproval</code>），不直接執行；要由<strong>另一位</strong>持有同一個 <code>AdminAction</code> 的 admin 在後台新頁面「Pending Approvals」核准後，才以核准者的身分執行。發起人不能核准自己的請求，這條規則在資料庫層也用 CHECK constraint 擋住。請求保存執行時用的參數：mint 與 burn 會凍結發起時的配售／贖回清單，執行時清單變了就拒絕。新增 migration <code>1789000021000-AddAdminApprovals</code>，不新增環境變數。12 個 mutation 的回傳型別改變，所以 API 與後台前端<strong>必須一起上線</strong>。</div>
 

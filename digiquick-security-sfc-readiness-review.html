@@ -148,7 +148,7 @@
   <dt>現況</dt><dd>只有債券審核要求兩位不同 admin；配售後的 mint、轉讓、贖回 burn、把外部地址加入提領白名單、權限變更都由一位 admin 決定。</dd>
   <dt>影響</dt><dd>單一帳號被盜或內部人員濫用，就能把代幣轉到錯誤的持有人，或（B 期提領上線後）把資產提領到自己登記的地址。</dd>
   <dt>建議</dt><dd>對會改變持有人、發出或銷毀代幣、改變白名單、改變權限的操作改成「一人發起、另一人核准」，並禁止自己核准自己；Aegis 端的人工審核可作為第三道防線，但不能取代 DigiQuick 的內部控制。</dd>
-  <dt>狀態</dt><dd>修正中：digiquick-api 與 digiquick-admin 分支 <code>feature/h5-four-eyes-approvals</code>。新增核准佇列，上列操作加上 <code>sendSettlementMint</code>、<code>addAdminAccount</code>、<code>updateTwoFactorMethod</code>、<code>resetTotp</code> 都改成一人發起、另一位持有同一權限的 admin 核准後才執行，資料庫層也禁止自己核准；做法與測試見 <a href="digiquick-security-h5-four-eyes-approvals-dev-notes.html">H5 開發文檔</a>。</dd>
+  <dt>狀態</dt><dd>修正中：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/73">digiquick-api#73</a>、<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/136">digiquick-admin#136</a>（分支 <code>feature/h5-four-eyes-approvals</code>）。新增核准佇列，上列操作加上 <code>sendSettlementMint</code>、<code>addAdminAccount</code>、<code>updateTwoFactorMethod</code>、<code>resetTotp</code> 都改成一人發起、另一位持有同一權限的 admin 核准後才執行，資料庫層也禁止自己核准；做法與測試見 <a href="digiquick-security-h5-four-eyes-approvals-dev-notes.html">H5 開發文檔</a>。</dd>
 </dl>
 </div>
 
