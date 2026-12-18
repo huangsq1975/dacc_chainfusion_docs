@@ -102,8 +102,8 @@
 <div class="table-wrap"><table>
 <tr><th>檔案</th><th>內容</th></tr>
 <tr><td><code>.github/workflows/audit.yml</code>（新增）</td><td>每個 PR、push 到 <code>v2/develop</code>、每天 UTC 01:00、手動觸發時執行。獨立於建置映像的 <code>ci.yml</code>，不影響映像建置</td></tr>
-<tr><td><code>scripts/audit-check.js</code>（新增）</td><td>執行 <code>yarn audit --groups dependencies --json</code>，正式依賴有嚴重／高風險漏洞、且不在允許清單或允許期限已過，就失敗並列出漏洞（exit 1）。稽核沒有完成時也失敗（exit 2）：沒有輸出、出現 error、不是 JSON、沒有 summary、各等級數量與 summary 不符。只讀 <code>package.json</code> 與 <code>yarn.lock</code>，不用安裝套件；本機用 <code>node scripts/audit-check.js</code>，Windows 經 shell 執行 <code>yarn.cmd</code></td></tr>
-<tr><td><code>scripts/audit-check.test.js</code>（新增）</td><td>上面腳本的測試（<code>node --test scripts/audit-check.test.js</code>，28 個），workflow 先跑這些測試再做檢查</td></tr>
+<tr><td><code>scripts/audit-check.js</code>（新增）</td><td>執行 <code>yarn audit --groups dependencies --json</code>，正式依賴有嚴重／高風險漏洞、且不在允許清單或允許期限已過，就失敗並列出漏洞（exit 1）。稽核沒有完成時也失敗（exit 2）：沒有輸出、出現 error、不是 JSON、沒有 summary、summary 缺少任一等級的非負整數計數、各等級數量與 summary 不符、yarn 非 0 結束又沒有輸出。只讀 <code>package.json</code> 與 <code>yarn.lock</code>，不用安裝套件；本機用 <code>node scripts/audit-check.js</code>，Windows 經 shell 執行 <code>yarn.cmd</code></td></tr>
+<tr><td><code>scripts/audit-check.test.js</code>（新增）</td><td>上面腳本的測試（<code>node --test scripts/audit-check.test.js</code>，38 個），workflow 先跑這些測試再做檢查</td></tr>
 <tr><td><code>audit-allowlist.json</code>（新增）</td><td>暫時無法修的漏洞：GHSA 編號、套件、嚴重度、理由（至少 20 字）、期限（<code>until</code>，不超過 366 天）。缺任何一項或格式不對，檢查失敗；套件或嚴重度與實際漏洞不符（例如升為嚴重）會擋下；期限到了檢查會再失敗，逼大家重新評估；已不再通報的項目會提示移除</td></tr>
 </table></div>
 
@@ -139,16 +139,18 @@
 <tr><td>新增 <code>apps/main/src/configs/validation-pipe.spec.ts</code>、<code>core/account/services/argon2.spec.ts</code></td><td><span class="ok">各 2 個通過</span>：沒有規則的參數類別可以通過、有規則的照樣檢查；新 hash 用舊參數、argon2 0.28 的 hash 可驗證</td></tr>
 <tr><td>Docker：兩個映像以 <code>node:24</code> 建置並啟動</td><td><span class="ok">通過</span>：正式依賴安裝後 argon2 預編譯版本可載入、hash 與驗證正確；multer 2.5.0、express 4.22.3</td></tr>
 <tr><td>本機啟動 main（暫存的整合測試資料庫）</td><td><span class="ok">通過</span>：密碼錯回 <code>InvalidSignInInputError</code>；email 格式錯回驗證錯誤；用 argon2 0.28 的 hash 登入成功並拿到 cookie；帶 cookie 查 <code>assets(status: REVIEWING)</code>（沒有規則的參數類別）成功，<code>limit: -1</code> 仍被拒絕；檔案上傳（multer 2）成功，沒登入回 401。以 staging 模式啟動時 H2 的行為不變：外部 Origin 403、admin 網站 200、<code>text/plain</code> 400。測試資料已清除</td></tr>
-<tr><td>CI 依賴漏洞檢查</td><td><span class="ok">符合預期</span>：用 <code>v2/develop</code> 的 lockfile 會失敗（exit 1）；本分支通過；允許期限過期會失敗；不需要 <code>node_modules</code>。<code>scripts/audit-check.test.js</code> 28 個通過</td></tr>
+<tr><td>CI 依賴漏洞檢查</td><td><span class="ok">符合預期</span>：用 <code>v2/develop</code> 的 lockfile 會失敗（exit 1）；本分支通過；允許期限過期會失敗；不需要 <code>node_modules</code>。<code>scripts/audit-check.test.js</code> 38 個通過</td></tr>
 </table></div>
 <p class="note">Mailgun、Pinata 沒有真正呼叫（本機沒有金鑰），只確認請求與原 SDK 一致；上線前要在 staging 實際寄一封信、上傳一個檔案。</p>
 
-<h3>審核修正（PR #72 第一次審核）</h3>
+<h3>審核修正（PR #72 第一、二次審核）</h3>
 <div class="table-wrap"><table>
 <tr><th>問題</th><th>修正</th><th>驗證</th></tr>
 <tr><td>稽核腳本收到空報告或只有錯誤訊息時仍判定成功</td><td>報告必須完整：每行都是 JSON、沒有 error、有且只有一個 summary、檢查的依賴數大於 0、各等級數量與 summary 相符，否則 exit 2。yarn 的 exit code 是嚴重度 bitmask（1 同時代表 info 漏洞與錯誤），不能拿來判斷</td><td>用替身 yarn 端到端比較：空報告、只有 error，舊腳本 exit 0、新腳本 exit 2</td></tr>
 <tr><td>例外清單缺少期限或理由仍通過</td><td>每筆必須完整（見 3.4），重複項目也擋</td><td>缺 <code>until</code>、缺理由，舊腳本 exit 0、新腳本 exit 2</td></tr>
 <tr><td>Windows 直接執行出現 <code>spawnSync yarn ENOENT</code></td><td>Windows 上 yarn 是 <code>yarn.cmd</code>，改經 shell 執行固定命令字串（避免 Node 24 對「shell + 參數陣列」的 DEP0190 警告）</td><td>只能在 Linux 上確認平台為 <code>win32</code> 時會改走 <code>cmd.exe</code>；沒有在真的 Windows 上執行</td></tr>
+<tr><td>（第二次審核）summary 缺少漏洞計數或格式錯誤時仍判定成功</td><td>五個等級都必須是非負整數，<code>totalDependencies</code> 必須是正整數，否則 exit 2</td><td>新增 9 個測試（缺少、null、陣列、文字、負數、小數等），在前一版上失敗、修正後通過</td></tr>
+<tr><td>（第二次審核）兩個稽核測試在 Windows 失敗</td><td>替身 yarn 加上 <code>yarn.cmd</code>、PATH 用 <code>path.delimiter</code>；強制 <code>win32</code> 的測試在 Windows 略過；yarn 非 0 結束又沒有輸出時直接失敗（Windows 上找不到 yarn 是 shell 的 exit 1）</td><td>只在 Linux 驗證，沒有在真的 Windows 執行</td></tr>
 </table></div>
 
 <h2>7. 上線注意</h2>
