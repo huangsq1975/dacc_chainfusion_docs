@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick 安全修正 H4（第一階段）：Node.js 24 與 API 依賴套件漏洞開發文檔</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --bad: #cf222e; --bad-bg: #ffebe9;
+    --mid: #bc4c00; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --bad: #f85149; --bad-bg: #2d1214;
+      --mid: #db6d28; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--ok); font-weight: 600; } .no { color: var(--bad); font-weight: 600; }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .summary { border-left: 4px solid var(--ok); background: var(--ok-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick 安全修正 H4（第一階段）：Node.js 24 與 API 依賴套件漏洞開發文檔</h1>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H4」 · digiquick-api 分支 <code>fix/h4-node24-dependency-vulns</code>（自 <code>origin/v2/develop</code> <code>c063026</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/72">digiquick-api#72</a>）· 本階段只改 digiquick-api；框架大版本與兩個前端是後續階段</p>
+
+<div class="summary"><strong>結論：</strong>API 的執行環境從已停止支援的 Node.js 16 換成 Node.js 24 LTS（支援到 2028-04）。不升框架大版本能修的漏洞都已修掉：正式依賴的獨立漏洞從 <strong>嚴重 9／高 94</strong> 降到 <strong>嚴重 1／高 2</strong>，剩下的三項（TypeORM 兩項、<code>@graphql-tools/utils</code> 一項）要等第二階段升 TypeORM 0.3 與 Apollo Server 4，已評估目前的用法碰不到。CI 新增依賴漏洞檢查：出現新的嚴重／高風險漏洞就讓 PR 失敗。沒有新環境變數、沒有 migration、GraphQL schema 不變。</div>
+
+<h2>1. 為什麼分階段</h2>
+<p>H4 要升級的東西彼此牽動：NestJS 8 → 10 要一起換 <code>@nestjs/graphql</code> 與 Apollo Server 4、graphql 16；TypeORM 0.2 → 0.3 要改掉約 96 處注入的 <code>Connection</code> 與約 240 處 find 呼叫；兩個前端 Next.js 12 → 14 各要測一遍。一次全做風險太大、也難審核，所以拆成：</p>
+<div class="table-wrap"><table>
+<tr><th>階段</th><th>內容</th><th>狀態</th></tr>
+<tr><td>第一階段（本文件）</td><td>API：Node.js 24；不需要框架大版本就能修的漏洞；CI 依賴漏洞檢查</td><td>完成，待審核</td></tr>
+<tr><td>第二階段</td><td>API：NestJS 10+、<code>@nestjs/graphql</code> 12 + Apollo Server 4、graphql 16、TypeORM 0.3、TypeScript 5、<code>@types/node</code> 24；拿掉第一階段的 <code>resolutions</code> 與允許清單</td><td>未開始</td></tr>
+<tr><td>第三階段</td><td>digiquick-app、digiquick-admin：Node.js 24、Next.js 12 → 14 以上；admin 換掉已停止維護的 <code>@walletconnect/web3-provider</code>（admin 大部分嚴重漏洞來自它）</td><td>未開始</td></tr>
+</table></div>
+
+<h2>2. 結果</h2>
+<p><code>yarn audit --groups dependencies</code>（只算正式依賴），digiquick-api：</p>
+<div class="table-wrap"><table>
+<tr><th></th><th>嚴重</th><th>高</th><th>中</th><th>低</th></tr>
+<tr><td>修正前：獨立漏洞數（依賴路徑通報數）</td><td>9（18）</td><td>94（174）</td><td>62（144）</td><td>24（90）</td></tr>
+<tr><td>修正後：獨立漏洞數（依賴路徑通報數）</td><td>1（1）</td><td>2（9）</td><td>12（21）</td><td>3（12）</td></tr>
+</table></div>
+<p>審查報告的數字是依賴路徑通報數（同一個漏洞經不同路徑會重複計算），這裡兩種都列。剩下的嚴重／高風險見第 5 節。</p>
+
+<h2>3. 修改內容（digiquick-api）</h2>
+<h3>3.1 Node.js 16 → 24</h3>
+<div class="table-wrap"><table>
+<tr><th>檔案</th><th>修改</th></tr>
+<tr><td><code>main.Dockerfile</code>、<code>listener.Dockerfile</code></td><td><code>FROM node:16</code> → <code>FROM node:24</code>（映像內仍有 yarn 1.22.22）</td></tr>
+<tr><td><code>.github/workflows/ci.yml</code></td><td>兩個 job 的 <code>node-version</code> 從 <code>'16'</code> 改成 <code>'24'</code></td></tr>
+<tr><td><code>.nvmrc</code>（新增）、<code>package.json</code> <code>engines</code></td><td><code>24</code>；<code>"node": "&gt;=24"</code>，舊版 Node 執行 <code>yarn install</code> 會被擋下</td></tr>
+</table></div>
+<p>選 24 而不是 22：Node.js 22 在 2027-04-30 停止支援，只剩四個多月；24 支援到 2028-04-30。現有程式碼不改就能在 Node 24 建置、通過單元測試，風險主要在依賴套件，見下面。</p>
+
+<h3>3.2 依賴套件</h3>
+<div class="table-wrap"><table>
+<tr><th>做法</th><th>套件</th><th>說明</th></tr>
+<tr><td>在原本的版本範圍內更新 lockfile</td><td>45 個有通報的套件，例如 qs、semver、node-forge、jws、node-fetch、sha.js、braces、picomatch、minimatch、js-yaml、form-data；<code>@nestjs/*</code> 8.x 都到 8.4.7</td><td>不改 <code>package.json</code> 的範圍，只讓 yarn 重新解析到範圍內最新版。原本 <code>@nestjs/platform-express</code> 停在 8.2.5、<code>@nestjs/core</code> 是 8.4.7，現在一致</td></tr>
+<tr><td>直接依賴升版</td><td>class-validator 0.13 → 0.14.4、jsonwebtoken 8 → 9.0.3、axios 0.26 → 1.22、argon2 0.28 → 0.45.3（去掉 <code>tar</code> 等建置依賴）、lodash 4.18.1</td><td>行為差異的處理見第 4 節</td></tr>
+<tr><td>移除，改為直接呼叫 HTTP API</td><td><code>mailgun-js</code>（停止維護；帶入 netmask、ip、degenerator、pac-resolver）、<code>@pinata/sdk</code> 1.x（帶入舊版 axios、form-data、base-x；3.x 是另一套 API）</td><td><code>common/providers/noreply-mailer.ts</code>、<code>common/providers/pinata.ts</code> 用 axios 送出與原 SDK 相同的請求：Mailgun <code>POST /v3/&lt;domain&gt;/messages</code>（basic auth、表單欄位 from／to／subject／html／text）；Pinata <code>/pinning/pinJSONToIPFS</code>、<code>/pinning/pinFileToIPFS</code>（API key 標頭、<code>cidVersion: 1</code>）</td></tr>
+<tr><td>開發工具</td><td>TypeScript 4.5 → 4.9.5、<code>@typescript-eslint</code> 5.62</td><td>argon2 0.45 的型別檔是 <code>.d.cts</code>，TypeScript 4.7 起才讀得到；TypeScript 4.8 改了 decorator 的語法樹，舊版 <code>@typescript-eslint</code> 會誤報 decorator 的 import 沒用到</td></tr>
+</table></div>
+
+<h3>3.3 <code>resolutions</code>：框架寫死的版本</h3>
+<p>NestJS 8 與 ethers 5 把部分依賴寫死在有漏洞的版本，範圍內更新拿不到修正版，只能用 yarn 的 <code>resolutions</code> 指定。第二階段升級框架後應該全部拿掉。</p>
+<div class="table-wrap"><table>
+<tr><th>resolution</th><th>誰寫死</th><th>修掉的問題</th></tr>
+<tr><td><code>express ^4.22.3</code>、<code>body-parser ^1.20.9</code></td><td><code>@nestjs/platform-express</code> 8（express 4.18.1、body-parser 1.20.0）</td><td>qs、path-to-regexp 0.1.x、body-parser、send、serve-static、proxy-addr 的 DoS 等</td></tr>
+<tr><td><code>multer ^2.5.0</code></td><td>同上（multer 1.4.4-lts.1）</td><td>上傳的多項 DoS；multer 2 也去掉了沒有修正版的 dicer</td></tr>
+<tr><td><code>@nestjs/core/path-to-regexp ^3.3.0</code>、<code>@nestjs/serve-static/path-to-regexp ^8.4.0</code></td><td><code>@nestjs/core</code> 8、<code>@nestjs/serve-static</code></td><td>路由 regex 的 ReDoS</td></tr>
+<tr><td><code>@nestjs/graphql/ws ^8.23.3</code>、<code>**/@ethersproject/providers/ws ^7.5.15</code></td><td><code>@nestjs/graphql</code> 9（ws 8.3.0）、ethers 5（ws 7.4.6）</td><td>WebSocket 的 DoS</td></tr>
+<tr><td><code>@nestjs/common/axios ^1.22.0</code></td><td><code>@nestjs/common</code> 8（axios 0.27，只有沒用到的 HttpModule 用）</td><td>axios 的 SSRF、憑證外洩等</td></tr>
+<tr><td><code>elliptic ^6.6.1</code></td><td>ethers 5（6.5.4）</td><td>ECDSA 簽章可洩漏私鑰（嚴重）；API 沒有鏈上私鑰、不用 ethers 簽章（冷錢包請求的 RSA 簽章用 Node 內建 crypto），仍一併修正</td></tr>
+<tr><td><code>lodash ^4.18.1</code></td><td><code>@nestjs/graphql</code> 9（4.17.21）</td><td>原型污染</td></tr>
+<tr><td><code>@nestjs/cli/typescript ^4.9.5</code></td><td><code>@nestjs/cli</code> 8（TypeScript 4.3.5）</td><td>不是漏洞：<code>nest build</code> 用 CLI 自帶的 TypeScript 檢查型別，要跟專案一致</td></tr>
+</table></div>
+
+<h3>3.4 CI 依賴漏洞檢查</h3>
+<div class="table-wrap"><table>
+<tr><th>檔案</th><th>內容</th></tr>
+<tr><td><code>.github/workflows/audit.yml</code>（新增）</td><td>每個 PR、push 到 <code>v2/develop</code>、每天 UTC 01:00、手動觸發時執行。獨立於建置映像的 <code>ci.yml</code>，不影響映像建置</td></tr>
+<tr><td><code>scripts/audit-check.js</code>（新增）</td><td>執行 <code>yarn audit --groups dependencies --json</code>，正式依賴有嚴重／高風險漏洞、且不在允許清單或允許期限已過，就失敗並列出漏洞（exit 1）。稽核沒有完成時也失敗（exit 2）：沒有輸出、出現 error、不是 JSON、沒有 summary、summary 缺少任一等級的非負整數計數、各等級數量與 summary 不符、yarn 非 0 結束又沒有輸出。只讀 <code>package.json</code> 與 <code>yarn.lock</code>，不用安裝套件；本機用 <code>node scripts/audit-check.js</code>，Windows 經 shell 執行 <code>yarn.cmd</code></td></tr>
+<tr><td><code>scripts/audit-check.test.js</code>（新增）</td><td>上面腳本的測試（<code>node --test scripts/audit-check.test.js</code>，38 個），workflow 先跑這些測試再做檢查</td></tr>
+<tr><td><code>audit-allowlist.json</code>（新增）</td><td>暫時無法修的漏洞：GHSA 編號、套件、嚴重度、理由（至少 20 字）、期限（<code>until</code>，不超過 366 天）。缺任何一項或格式不對，檢查失敗；套件或嚴重度與實際漏洞不符（例如升為嚴重）會擋下；期限到了檢查會再失敗，逼大家重新評估；已不再通報的項目會提示移除</td></tr>
+</table></div>
+
+<h2>4. 行為差異與處理</h2>
+<div class="table-wrap"><table>
+<tr><th>變更</th><th>不處理會怎樣</th><th>處理</th></tr>
+<tr><td>class-validator 0.14 的 <code>forbidUnknownValues</code> 預設改成 true</td><td>沒有任何驗證規則的參數類別一律被拒絕（"an unknown value was passed to the validate function"）。掃描全部 88 個 GraphQL input／args 類別，19 個沒有規則，例如 <code>assets</code> 查詢的 <code>FindAssetArgs</code>，這些查詢會全部失敗</td><td>全域 pipe 移到 <code>apps/main/src/configs/validation-pipe.ts</code>，明確設 <code>forbidUnknownValues: false</code>。0.14 新預設要防的是「驗證一個普通物件，沒有規則可比對而直接通過」；Nest 的 <code>ValidationPipe</code> 驗證前一定先把輸入轉成參數類別，有規則的類別照樣檢查。新增測試涵蓋兩種情況</td></tr>
+<tr><td>argon2 0.41 起預設參數從 4 MiB、1 lane 改成 64 MiB、4 lane</td><td>新密碼與 H3 給不存在帳號用的 dummy hash 會用新參數，檢查時間跟既有帳號（舊參數）不同，又能從回應時間分辨帳號是否存在</td><td><code>core/account/services/argon2.ts</code> 明確使用原本的參數（argon2id、m=4096、t=3、p=1）。已確認 argon2 0.28 產生的 hash 在 0.45 驗證正確</td></tr>
+<tr><td>jsonwebtoken 9</td><td>—</td><td>同樣 HS256、同一個 secret；已確認 v8 簽的 token 在 v9 驗證通過，上線時既有登入狀態不會失效</td></tr>
+<tr><td>axios 1 是 ESM 為主</td><td>Jest 27 載入 axios 會失敗</td><td><code>package.json</code> 的 jest <code>moduleNameMapper</code> 指向 axios 的 CommonJS 版本；webpack 建置不受影響</td></tr>
+<tr><td>TypeScript 4.8 起泛型 <code>T</code> 不再視為物件</td><td>12 個整合測試的 <code>inject</code> helper 編譯失敗</td><td>改成 <code>&lt;T extends object&gt;</code>，只動測試</td></tr>
+</table></div>
+
+<h2>5. 仍未修正的嚴重／高風險（第二階段）</h2>
+<p>以下列在 <code>audit-allowlist.json</code>，期限都是 2027-03-31：</p>
+<div class="table-wrap"><table>
+<tr><th>漏洞</th><th>修正版本</th><th>評估</th></tr>
+<tr><td>TypeORM SQL injection（GHSA-fx4w-v43j-vc45，嚴重）</td><td>0.3.0</td><td>要把使用者控制的物件當成 <code>findOne()</code> 的選項傳入才會觸發。這裡所有 find／findOne 都傳程式內組好的選項物件，值來自 GraphQL 的 ID／Int／String 純量，帶不進物件</td></tr>
+<tr><td>TypeORM SQL injection（GHSA-q2pj-6v73-8rgj，高）</td><td>0.3.26</td><td>問題在 MySQL driver（sqlstring）處理 <code>save()</code>／<code>update()</code> 收到的巢狀物件。這裡用 Postgres 綁定參數，也沒有把請求物件直接交給 <code>save()</code>／<code>update()</code></td></tr>
+<tr><td><code>@graphql-tools/utils</code> 原型污染（GHSA-7mx3-vvmw-hjmv，高）</td><td>12.0.1（需要 Apollo Server 4 這一代）</td><td>攻擊發生在 gateway 合併多個 subgraph 的結果時。這個 API 是單一 schema，不是 gateway</td></tr>
+</table></div>
+<p>中風險還有 12 項（<code>@nestjs/common</code>、<code>@nestjs/core</code>、<code>apollo-server-core</code>、<code>typeorm</code>、<code>fast-xml-parser</code>、<code>xml2js</code>、<code>glob</code>、<code>uuid</code>），多數同樣要等第二階段的框架升級；CI 檢查目前不擋中、低風險。</p>
+
+<h2>6. 測試</h2>
+<p>全部在 Node.js 24.24.0 執行。</p>
+<div class="table-wrap"><table>
+<tr><th>項目</th><th>結果</th></tr>
+<tr><td><code>yarn lint</code>、<code>tsc --noEmit</code></td><td><span class="ok">通過</span>。用較大範圍（apps、common、core、database、scripts）跑 eslint，結果與 <code>v2/develop</code> 完全相同（119 項，都是既有的）</td></tr>
+<tr><td><code>yarn build main</code>、<code>yarn build listener</code>、<code>yarn install --frozen-lockfile</code></td><td><span class="ok">通過</span></td></tr>
+<tr><td><code>yarn test</code>，14 個 <code>*_IT_DATABASE_URL</code> 整合測試全部指向本機資料庫</td><td><span class="ok">47 個 suite、499 個測試通過</span>（修正前 489 個，新增 10 個）；5 個需要 <code>VAULT_IT_MOCKSERVER_DIR</code> 的 suite 跳過</td></tr>
+<tr><td>上面 5 個 suite，接 mockserver <code>origin/main</code></td><td><span class="ok">4 個通過</span>（含 axios 送出的簽章請求）；<code>cmtat-setup</code> 失敗的測試與 <code>v2/develop</code> 在同樣條件下完全相同（mockserver <code>main</code> 是 guide v0.7，這組測試需要 v0.11），與本次修改無關</td></tr>
+<tr><td>新增 <code>common/providers/third-party-http.spec.ts</code></td><td><span class="ok">6 個通過</span>：用本機 HTTP server 確認 Mailgun、Pinata 請求的路徑、標頭、內容與原 SDK 相同，對方拒絕時會丟出錯誤</td></tr>
+<tr><td>新增 <code>apps/main/src/configs/validation-pipe.spec.ts</code>、<code>core/account/services/argon2.spec.ts</code></td><td><span class="ok">各 2 個通過</span>：沒有規則的參數類別可以通過、有規則的照樣檢查；新 hash 用舊參數、argon2 0.28 的 hash 可驗證</td></tr>
+<tr><td>Docker：兩個映像以 <code>node:24</code> 建置並啟動</td><td><span class="ok">通過</span>：正式依賴安裝後 argon2 預編譯版本可載入、hash 與驗證正確；multer 2.5.0、express 4.22.3</td></tr>
+<tr><td>本機啟動 main（暫存的整合測試資料庫）</td><td><span class="ok">通過</span>：密碼錯回 <code>InvalidSignInInputError</code>；email 格式錯回驗證錯誤；用 argon2 0.28 的 hash 登入成功並拿到 cookie；帶 cookie 查 <code>assets(status: REVIEWING)</code>（沒有規則的參數類別）成功，<code>limit: -1</code> 仍被拒絕；檔案上傳（multer 2）成功，沒登入回 401。以 staging 模式啟動時 H2 的行為不變：外部 Origin 403、admin 網站 200、<code>text/plain</code> 400。測試資料已清除</td></tr>
+<tr><td>CI 依賴漏洞檢查</td><td><span class="ok">符合預期</span>：用 <code>v2/develop</code> 的 lockfile 會失敗（exit 1）；本分支通過；允許期限過期會失敗；不需要 <code>node_modules</code>。<code>scripts/audit-check.test.js</code> 38 個通過</td></tr>
+</table></div>
+<p class="note">Mailgun、Pinata 沒有真正呼叫（本機沒有金鑰），只確認請求與原 SDK 一致；上線前要在 staging 實際寄一封信、上傳一個檔案。</p>
+
+<h3>審核修正（PR #72 第一、二次審核）</h3>
+<div class="table-wrap"><table>
+<tr><th>問題</th><th>修正</th><th>驗證</th></tr>
+<tr><td>稽核腳本收到空報告或只有錯誤訊息時仍判定成功</td><td>報告必須完整：每行都是 JSON、沒有 error、有且只有一個 summary、檢查的依賴數大於 0、各等級數量與 summary 相符，否則 exit 2。yarn 的 exit code 是嚴重度 bitmask（1 同時代表 info 漏洞與錯誤），不能拿來判斷</td><td>用替身 yarn 端到端比較：空報告、只有 error，舊腳本 exit 0、新腳本 exit 2</td></tr>
+<tr><td>例外清單缺少期限或理由仍通過</td><td>每筆必須完整（見 3.4），重複項目也擋</td><td>缺 <code>until</code>、缺理由，舊腳本 exit 0、新腳本 exit 2</td></tr>
+<tr><td>Windows 直接執行出現 <code>spawnSync yarn ENOENT</code></td><td>Windows 上 yarn 是 <code>yarn.cmd</code>，改經 shell 執行固定命令字串（避免 Node 24 對「shell + 參數陣列」的 DEP0190 警告）</td><td>只能在 Linux 上確認平台為 <code>win32</code> 時會改走 <code>cmd.exe</code>；沒有在真的 Windows 上執行</td></tr>
+<tr><td>（第二次審核）summary 缺少漏洞計數或格式錯誤時仍判定成功</td><td>五個等級都必須是非負整數，<code>totalDependencies</code> 必須是正整數，否則 exit 2</td><td>新增 9 個測試（缺少、null、陣列、文字、負數、小數等），在前一版上失敗、修正後通過</td></tr>
+<tr><td>（第二次審核）兩個稽核測試在 Windows 失敗</td><td>替身 yarn 加上 <code>yarn.cmd</code>、PATH 用 <code>path.delimiter</code>；強制 <code>win32</code> 的測試在 Windows 略過；yarn 非 0 結束又沒有輸出時直接失敗（Windows 上找不到 yarn 是 shell 的 exit 1）</td><td>只在 Linux 驗證，沒有在真的 Windows 執行</td></tr>
+</table></div>
+
+<h2>7. 上線注意</h2>
+<ul>
+  <li><strong>環境變數、migration</strong>：都沒有。GraphQL schema 不變，前端不需修改。</li>
+  <li><strong>staging 驗證</strong>：寄一封信（例如重設密碼信）、上傳並 pin 一個檔案到 IPFS（資產部署會用到）。</li>
+  <li><strong>把 CI 檢查設為必過</strong>：在 GitHub 的 branch protection 把 <code>Dependency audit / audit</code> 設為 required，才會真的擋下合併。這是 repo 設定，要由有權限的人手動設定。</li>
+  <li><strong>開發機要換 Node.js 24</strong>：<code>nvm install 24 &amp;&amp; nvm use</code>；舊版 Node 執行 <code>yarn install</code> 會被 <code>engines</code> 擋下。</li>
+  <li><strong>Mailgun 區域</strong>：跟 mailgun-js 一樣用 <code>api.mailgun.net</code>（美國區）；如果寄信網域在歐盟區，要改用 <code>https://api.eu.mailgun.net</code>（<code>NOREPLY_MAILER_BASE_URL_TOKEN</code>）。</li>
+</ul>
+
+<h2>8. 不在本次範圍</h2>
+<ul>
+  <li>第二、三階段，見第 1 節。</li>
+  <li><strong>SBOM 與定期修補流程</strong>：審查報告建議的另外兩項。CI 檢查已能每天發現新漏洞；SBOM（例如 CycloneDX）和修補時限（例如嚴重 7 天、高 30 天）要先由團隊在 engineering-handbook 訂出規則。</li>
+  <li><strong>argon2 參數加強</strong>：4 MiB 低於 OWASP 建議（至少 19 MiB）。要先在登入成功時把舊 hash 重新計算（argon2 有 <code>needsRehash</code>），再調高參數，dummy hash 也要一起換。</li>
+  <li>19 個沒有驗證規則的參數類別補上規則（之後可以拿掉 <code>forbidUnknownValues: false</code>）。</li>
+  <li>容器改用非 root 使用者：屬於中風險項目。</li>
+</ul>
+
+<footer>由 Claude Code 依程式碼修改與實際測試結果撰寫。檔案位置以 digiquick-api 分支 <code>fix/h4-node24-dependency-vulns</code> 為準；漏洞數字為 2026-12-18 執行 <code>yarn audit --groups dependencies</code> 的結果。</footer>
+
+</main>
+</body>
+</html>
