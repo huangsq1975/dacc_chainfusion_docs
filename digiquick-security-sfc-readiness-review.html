@@ -110,7 +110,8 @@
   <dt>位置</dt><dd><code>apps/main/src/configs/cors-options.ts</code>（<code>origin</code> 對任何來源回 true 且 <code>credentials: true</code>）、<code>main.ts:32</code>、<code>apollo.ts:18</code>（註解掉的正式環境判斷）、<code>global-providers.ts:66</code>（cookie 沒有 <code>SameSite</code>）</dd>
   <dt>現況</dt><dd>名稱是 <code>devCorsOptions</code>，但正式環境也套用。Apollo Server 3 的 <code>csrfPrevention</code> 沒有開啟。目前主要靠瀏覽器預設的 SameSite=Lax 與第三方 cookie 限制擋住跨站請求。</dd>
   <dt>影響</dt><dd>同網域下任何子網域被攻陷、或使用者用不套用預設 Lax 的瀏覽器時，惡意網頁可以以使用者身分呼叫 GraphQL 並讀取回應（包括個人資料與持倉），也能送出 mutation。</dd>
-  <dt>建議</dt><dd>前端透過 Next.js rewrite 與 API 同源，正式環境不需要 CORS：改為白名單或直接關閉；cookie 加 <code>SameSite=Strict</code>（至少 Lax）並使用 <code>__Host-</code> 前綴；升級 Apollo 後開啟 CSRF 防護。</dd>
+  <dt>建議</dt><dd>CORS 改為白名單，只允許客戶、後台與第三方網站的 origin。<strong>不能直接關閉 CORS</strong>：兩個前端都從瀏覽器直接呼叫 <code>NEXT_PUBLIC_API_ENDPOINT</code>（正式環境是 <code>https://api.dq.aegiscustody.com</code>），屬於跨來源請求；app 用 <code>next export</code> 靜態輸出，<code>next.config.js</code> 的 rewrite 不會生效（本報告初版誤寫為「透過 rewrite 與 API 同源」）。另外：對其他 origin 送來的 POST 等改變狀態的請求直接回 403（CORS 擋不住免預檢的表單與 multipart 上傳）；cookie 加 <code>SameSite=Strict</code>（至少 Lax）並使用 <code>__Host-</code> 前綴；Apollo 升到 3.7 以上並開啟 <code>csrfPrevention</code>。</dd>
+  <dt>狀態</dt><dd>修正中：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/70">digiquick-api#70</a>（分支 <code>fix/cors-csrf-hardening</code>），做法與測試見 <a href="digiquick-security-h2-cors-csrf-dev-notes.html">H2 開發文檔</a>。</dd>
 </dl>
 </div>
 
