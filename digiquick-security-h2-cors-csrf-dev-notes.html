@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick 安全修正 H2：CORS 白名單與 CSRF 防護開發文檔</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --bad: #cf222e; --bad-bg: #ffebe9;
+    --mid: #bc4c00; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --bad: #f85149; --bad-bg: #2d1214;
+      --mid: #db6d28; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--ok); font-weight: 600; } .no { color: var(--bad); font-weight: 600; }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .summary { border-left: 4px solid var(--ok); background: var(--ok-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick 安全修正 H2：CORS 白名單與 CSRF 防護開發文檔</h1>
+<p class="meta">2026-12-18 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「高 H2」 · digiquick-api 分支 <code>fix/cors-csrf-hardening</code>（自 <code>origin/v2/develop</code> <code>bc5432f</code>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/70">digiquick-api#70</a>）· 前端不需修改（app <code>c6daeef</code>、admin <code>4edfabf</code> 已確認）</p>
+
+<div class="summary"><strong>結論：</strong>API 只接受客戶、後台與第三方網站帶 cookie 呼叫；其他網頁送出的 POST 等改變狀態的請求在進入任何 handler 前回 403；GraphQL 另開 Apollo 的 <code>csrfPrevention</code>；正式環境的登入 cookie 改為 <code>__Host-token</code>，並加 <code>SameSite=Strict</code>。沒有新增環境變數，也沒有資料庫 migration。正式環境上線後，所有使用者需要重新登入一次。</div>
+
+<h2>1. 問題與修正方向</h2>
+<p>審查發現：<code>devCorsOptions</code> 對任何 origin 回 true 且 <code>credentials: true</code>，正式環境也使用；Apollo 沒有開 <code>csrfPrevention</code>（當時的 3.6.1 版也還沒有這個選項）；cookie 沒有設 <code>SameSite</code>，只靠瀏覽器預設的 Lax。</p>
+<p>審查報告初版建議「前端透過 Next.js rewrite 與 API 同源，可直接關閉 CORS」，這個前提不成立：</p>
+<ul>
+  <li>兩個前端的 <code>utils/hooks/client.ts</code> 都直接呼叫 <code>${NEXT_PUBLIC_API_ENDPOINT}/graphql</code>，正式環境是 <code>https://api.dq.aegiscustody.com</code>，網頁在 <code>app.dq…</code>、<code>admin.dq…</code>，屬於跨來源請求。</li>
+  <li>digiquick-app 的 build 是 <code>next build &amp;&amp; next export</code>，靜態輸出時 <code>rewrites()</code> 不會生效。</li>
+  <li>檔案上傳（app 的 <code>FileField</code>／<code>IpfsFileField</code> 用 axios，admin 的 <code>LifecycleBtn</code> 用 fetch）也直接打 API 網域。</li>
+</ul>
+<p>所以 CORS 要保留，改成白名單。審查報告的 H2 建議已一併更正。</p>
+
+<h2>2. 修改內容（digiquick-api）</h2>
+<div class="table-wrap"><table>
+<tr><th>檔案</th><th>修改</th></tr>
+<tr><td><code>apps/main/src/configs/cors-options.ts</code></td><td>取代 <code>devCorsOptions</code>。<code>originPolicyOf(envs)</code> 從 <code>CUSTOMER_SITE_BASE_URL</code>、<code>ADMIN_SITE_BASE_URL</code>、<code>THIRD_PARTY_SITE_BASE_URL</code> 取出 origin（scheme://host[:port]，空值與格式錯誤略過）組成白名單；只有 <code>NODE_ENV=development</code> 允許任何 origin。<code>corsOptions(policy)</code> 給 Nest 與 Apollo 共用；<code>rejectForeignOrigins(policy)</code> 是 Express 中介層。</td></tr>
+<tr><td><code>apps/main/src/main.ts</code></td><td>先掛 <code>rejectForeignOrigins</code>，再 <code>enableCors(corsOptions(policy))</code>；刪掉註解掉的 <code>NODE_ENV</code> 判斷。</td></tr>
+<tr><td><code>apps/main/src/configs/apollo.ts</code></td><td><code>cors</code> 改用同一份白名單；加 <code>csrfPrevention: true</code>。</td></tr>
+<tr><td><code>apps/main/src/global-providers.ts</code></td><td>cookie 選項加 <code>sameSite</code>：production 為 <code>strict</code>，其他環境為 <code>lax</code>。</td></tr>
+<tr><td><code>core/account/services/token-manager.ts</code></td><td>新增 <code>sessionCookieName(options)</code>：<code>secure</code> 時為 <code>__Host-token</code>，否則 <code>token</code>。設定、清除、讀取 cookie（HTTP 與 WebSocket 升級）四處都改用它。</td></tr>
+<tr><td><code>package.json</code>／<code>yarn.lock</code></td><td><code>apollo-server-express</code> <code>^3.6.1</code> → <code>^3.13.0</code>（<code>apollo-server-core</code> 隨之到 3.13.0）。<code>csrfPrevention</code> 從 3.7 開始才有；<code>@nestjs/graphql</code> 9.1.2 會把這個選項原樣傳給 <code>ApolloServer</code>。</td></tr>
+<tr><td><code>apps/main/src/configs/cors-options.spec.ts</code></td><td>新增 12 個測試，見第 5 節。</td></tr>
+</table></div>
+
+<h3>為什麼除了 CORS 還要擋 Origin</h3>
+<p>CORS 只決定瀏覽器能不能把回應交給網頁，擋不住「簡單請求」：表單 POST、<code>multipart/form-data</code> 上傳、<code>text/plain</code> 的 POST 不需要預檢，瀏覽器會帶著 cookie 直接送出。Apollo 的 <code>csrfPrevention</code> 只保護 <code>/graphql</code>，<code>/disk/upload</code>、<code>/ipfs/upload</code>、<code>/drive/upload</code> 這些 REST 端點不在其中。<code>rejectForeignOrigins</code> 對 <code>POST</code>／<code>PUT</code>／<code>PATCH</code>／<code>DELETE</code> 檢查 <code>Origin</code> header，不在白名單就回 <code>403 {"message":"Origin not allowed"}</code>，GraphQL 與 REST 都涵蓋。</p>
+<ul>
+  <li>沒有 <code>Origin</code> 的請求放行：瀏覽器的跨來源 POST 一定會帶 <code>Origin</code>，沒帶的是 curl、冷錢包 webhook（另有 HMAC 驗證）、health check 這類非瀏覽器請求。</li>
+  <li><code>Origin: null</code>（sandbox iframe、<code>data:</code> URL）不在白名單，回 403。</li>
+  <li>GET（例如 <code>/files/:key</code> 下載）不受影響；其他網站的網頁讀不到回應，因為沒有 CORS header。</li>
+</ul>
+
+<h3>為什麼 SameSite=Strict 不會影響正常使用</h3>
+<p>SameSite 看的是「站」（可註冊網域），不是 origin。<code>app.dq.aegiscustody.com</code>、<code>admin.dq.aegiscustody.com</code> 與 <code>api.dq.aegiscustody.com</code> 同屬 <code>aegiscustody.com</code>，前端呼叫 API 是同站請求，cookie 照常送出。從 email 的驗證或重設密碼連結進入時，是頁面載入後才由網頁呼叫 API，此時頂層頁面已在 <code>app.dq…</code>，也是同站。</p>
+<p>反過來，SameSite 擋不住同網域其他子網域被攻陷的情況（那也算同站），所以仍需要 origin 白名單與 <code>csrfPrevention</code>。<code>__Host-</code> 前綴讓瀏覽器只接受 Secure、<code>Path=/</code>、沒有 <code>Domain</code> 的 cookie，其他子網域無法設定或覆蓋它。</p>
+
+<h2>3. 各環境的行為</h2>
+<div class="table-wrap"><table>
+<tr><th><code>NODE_ENV</code></th><th>CORS／Origin 檢查</th><th>cookie 名稱</th><th>Secure</th><th>SameSite</th></tr>
+<tr><td><code>production</code></td><td>只有三個網站的 origin</td><td><code>__Host-token</code></td><td>是</td><td>Strict</td></tr>
+<tr><td><code>staging</code>、<code>test</code></td><td>只有三個網站的 origin</td><td><code>token</code></td><td>否</td><td>Lax</td></tr>
+<tr><td><code>development</code></td><td>任何 origin</td><td><code>token</code></td><td>否</td><td>Lax</td></tr>
+</table></div>
+<p>Secure 與否沿用原本「只有 production 才 Secure」的判斷，本次沒有改。WebSocket 訂閱（M11）原本就只接受 <code>CUSTOMER_SITE_BASE_URL</code> 的升級請求，不受影響。</p>
+<div class="note">若 staging 部署的 <code>NODE_ENV</code> 不是 <code>production</code>，staging 驗證不到 <code>__Host-</code> 與 Strict 的行為，要在正式環境上線後再確認一次登入、登出與訂閱。部署端各環境實際的 <code>NODE_ENV</code> 本次無法從程式碼確認，請有部署權限的同事核對。</div>
+
+<h2>4. 請求處理結果</h2>
+<p>以 <code>NODE_ENV=staging</code> 在本機啟動 build 出來的 main（白名單為本機三個網站），實際送請求的結果：</p>
+<div class="table-wrap"><table>
+<tr><th>請求</th><th>結果</th></tr>
+<tr><td>網站 origin、JSON 的 GraphQL 查詢</td><td><span class="ok">200</span>，回 <code>Access-Control-Allow-Origin: &lt;該網站&gt;</code> 與 <code>Allow-Credentials: true</code></td></tr>
+<tr><td>其他 origin、JSON 的 GraphQL 請求</td><td><span class="no">403</span> <code>Origin not allowed</code></td></tr>
+<tr><td>其他 origin 的預檢（OPTIONS）</td><td>沒有任何 <code>Access-Control-Allow-*</code> header，瀏覽器不會送出正式請求</td></tr>
+<tr><td><code>text/plain</code> 的 GraphQL POST（不帶 Origin）</td><td><span class="no">400</span>，Apollo 判定為可能的 CSRF</td></tr>
+<tr><td>GET <code>/graphql?query=…</code></td><td><span class="no">400</span>，同上</td></tr>
+<tr><td>其他 origin 的 <code>/disk/upload</code></td><td><span class="no">403</span> <code>Origin not allowed</code></td></tr>
+<tr><td>admin origin 的 <code>/disk/upload</code>（未登入）</td><td>通過 origin 檢查，由原本的 <code>FileUploadGuard</code> 回 401</td></tr>
+</table></div>
+
+<h2>5. 測試</h2>
+<p>專案目標是 Node 16（CI 與 Dockerfile 都是 16）。本機預設的 Node 26 載入 <code>jsonwebtoken</code> 的相依套件會失敗，以下都在 Node 16.20.2 下執行。</p>
+<div class="table-wrap"><table>
+<tr><th>項目</th><th>結果</th></tr>
+<tr><td><code>yarn lint</code>，另以 eslint 檢查 <code>token-manager.ts</code>（<code>core/</code> 不在 lint 範圍內）</td><td><span class="ok">通過</span></td></tr>
+<tr><td><code>yarn build main</code>、<code>yarn build listener</code></td><td><span class="ok">通過</span></td></tr>
+<tr><td><code>yarn test</code>（全部）</td><td><span class="ok">33 個 suite、341 個測試通過</span>；14 個需要資料庫的整合測試 suite 跳過（未設定 <code>*_IT_DATABASE_URL</code>）</td></tr>
+<tr><td>使用 TokenManager 的整合測試：<code>core/account/test/two-factor</code>、<code>core/notification/test</code>（本機 Postgres 13）</td><td><span class="ok">2 個 suite、45 個測試通過</span></td></tr>
+</table></div>
+<p>新增的 <code>cors-options.spec.ts</code> 用 Express＋<code>cors</code>＋<code>apollo-server-express</code> 照 <code>main.ts</code> 的方式組裝，涵蓋：白名單與子網域／scheme 不同的 origin、development 放行任何 origin、沒有 Origin 的請求、空值與格式錯誤的 URL、cookie 名稱、網站 origin 的 CORS header、其他 origin 的預檢、其他 origin 的 mutation 與上傳（含 <code>null</code>）在執行前被擋、<code>csrfPrevention</code> 擋 <code>text/plain</code> POST 與 GET。<code>csrfPrevention</code> 那一項已確認：把選項關掉後該測試會失敗（回 200）。</p>
+<pre><code>nvm use 16
+yarn test apps/main/src/configs/cors-options.spec.ts
+TWO_FACTOR_IT_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/digiquick_two_factor_it \
+NOTIFICATION_IT_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/digiquick_notification_it \
+  yarn test core/account/test/two-factor core/notification/test</code></pre>
+
+<h2>6. 前端</h2>
+<p>不需修改。兩個前端送 GraphQL 都經過 Apollo Client（<code>Content-Type: application/json</code>，符合 <code>csrfPrevention</code>），沒有用 GET 查詢或 multipart 的 GraphQL 上傳；上傳走 REST，從網站 origin 送出，可通過 origin 檢查；前端程式不讀 cookie（httpOnly），名稱改變不影響。</p>
+
+<h2>7. 部署與上線注意</h2>
+<ul>
+  <li><strong>環境變數</strong>：沒有新增。<code>CUSTOMER_SITE_BASE_URL</code>、<code>ADMIN_SITE_BASE_URL</code>、<code>THIRD_PARTY_SITE_BASE_URL</code> 現在也決定白名單，必須是瀏覽器網址列看到的網址（scheme、主機、port 都要一致；結尾斜線與路徑不影響）。填錯時網站的請求會被擋，症狀是前端所有請求失敗、API 回 403 或沒有 CORS header。</li>
+  <li><strong>資料庫 migration</strong>：無。</li>
+  <li><strong>正式環境所有人需重新登入一次</strong>：cookie 名稱從 <code>token</code> 改為 <code>__Host-token</code>，舊的 <code>token</code> cookie 不再被讀取。舊 cookie 沒有設定到期時間，瀏覽器關閉時消失。</li>
+  <li><strong>本機前端連部署的 dev API</strong>：若 dev 部署的 <code>NODE_ENV</code> 不是 <code>development</code>，<code>localhost</code> 的請求會被擋。這種用法在 Chrome 等預設 Lax 的瀏覽器本來就拿不到登入 cookie（跨站請求不送），本機開發請連本機 API。</li>
+  <li><strong>Apollo Server 3 仍是停止支援的版本</strong>：本次只在 v3 內升到 3.13.0 以取得 <code>csrfPrevention</code>。升到 Apollo Server 4 與更新 Node／Nest 屬於 H4，另行處理。</li>
+</ul>
+
+<h2>8. 不在本次範圍</h2>
+<ul>
+  <li>Secure 判斷改為依實際 HTTPS（例如依 <code>API_SERVER_BASE_URL</code> 的 scheme），讓 staging 也用 <code>__Host-</code> 與 Strict：需要先確認各環境的 <code>NODE_ENV</code> 與網址。</li>
+  <li>WebSocket 訂閱的 origin 檢查維持只接受客戶網站，沒有改用新的白名單（admin 目前沒有訂閱）。</li>
+  <li>H4（升級 Node 16、Next.js 12、Apollo Server 3）。</li>
+</ul>
+
+<footer>由 Claude Code 依程式碼修改與實際測試結果撰寫。檔案位置以 digiquick-api 分支 <code>fix/cors-csrf-hardening</code> 為準。</footer>
+
+</main>
+</body>
+</html>
