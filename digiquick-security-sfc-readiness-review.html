@@ -171,7 +171,22 @@
 <dl>
   <dt>位置</dt><dd><code>mutation.sign-out.ts:12</code>（只清 cookie）、<code>password-change-service.ts</code>、<code>password-reset-service.ts</code>（都沒有呼叫 <code>bumpSessionVersions</code>）</dd>
   <dt>影響</dt><dd>被盜的 token 在使用者登出或改密碼後仍可使用；token 每次活動都會續期，沒有絕對有效期限。</dd>
-  <dt>建議</dt><dd>登出、改密碼、重設密碼時遞增 <code>sessionVersion</code>；加上 session 絕對上限（例如 admin 8 小時）與閒置逾時。</dd>
+  <dt>建議</dt><dd>登出、改密碼、重設密碼時讓該帳號既有的 token 失效；加上 session 絕對上限（例如 admin 8 小時）與閒置逾時。（初版寫「遞增 <code>sessionVersion</code>」不對：<code>bumpSessionVersions</code> 只會讓 token 在下次請求時從資料庫重新簽發，用於權限變更，並不會結束 session；要結束 session 須遞增 <code>credentialVersion</code>。）</dd>
+  <dt>狀態</dt><dd>
+    <p>改密碼、重設密碼：<strong>已修正</strong>，<code>83b423e</code>（已在 <code>v2/develop</code>）。新增 <code>Accounts.credentialVersion</code>，token 帶 <code>cv</code>；<code>AccountRepo.updatePassword</code> 在同一交易內遞增它並關閉未完成的 2FA challenge，<code>TokenManager.checkSession</code> 拒絕 <code>cv</code> 不符的 token（HTTP 與 WebSocket 皆是），改密碼的人自己拿到新 token。</p>
+    <p>登出、絕對上限、閒置逾時：修正中：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/75">digiquick-api#75</a>、<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/138">digiquick-admin#138</a>（分支 <code>fix/m1-session-invalidation</code>）。</p>
+    <ul>
+      <li><strong>登出</strong>：<code>signOut</code> 呼叫新增的 <code>AccountRepo.endSessions</code>，遞增 <code>credentialVersion</code> 並關閉未完成的 2FA challenge，再清 cookie。效果是「登出所有裝置」：被複製的 token 與其他裝置上的 session 都立即失效。</li>
+      <li><strong>絕對上限</strong>：token 新增 <code>at</code>（登入時間），續期、權限變更重簽、改密碼後重簽都保留原值；<code>checkSession</code> 拒絕超過上限的 token，token 的 <code>exp</code> 也不會超過 <code>at</code> + 上限。舊 token 沒有 <code>at</code>，以 <code>iat</code> 代替，下次續期起固定。</li>
+      <li><strong>閒置逾時</strong>：token 有效期改為依角色設定，每次請求在 token 滿 5 分鐘後續期，因此最後一次請求後（閒置逾時 − 5 分鐘）到閒置逾時之間就會登出。前端帶 <code>x-digiquick-background: 1</code> 的請求不續期，權限變更重簽時也沿用原 <code>exp</code>；後台側欄每 60 秒輪詢的 <code>awaitingAdminApprovalCount</code> 已加上這個 header，分頁開著不再讓 session 永不閒置。</li>
+    </ul>
+    <table>
+      <tr><th>角色</th><th>閒置逾時</th><th>絕對上限</th></tr>
+      <tr><td>admin</td><td>30 分鐘</td><td>8 小時</td></tr>
+      <tr><td>客戶、第三方</td><td>60 分鐘（與原本相同）</td><td>12 小時</td></tr>
+    </table>
+    <p>設定在 <code>core/account/models/session-limits.ts</code>（<code>SESSION_LIMITS_TOKEN</code>，取代原本的 <code>ACCESS_JWT_RENEW_BEFORE_EXPIRY_THRESHOLD_TOKEN</code>）。不需要 migration，也沒有新的環境變數。上線後既有 admin token 仍可用到原本的 1 小時有效期。測試：<code>core/account/services/token-manager.spec.ts</code>（不需資料庫），以及 <code>two-factor.integration.spec.ts</code> 的登出案例（Postgres）。</p>
+  </dd>
 </dl>
 </div>
 
