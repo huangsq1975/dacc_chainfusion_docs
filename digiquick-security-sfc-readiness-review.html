@@ -195,6 +195,23 @@
 <dl>
   <dt>位置</dt><dd><code>core/company/resolvers/mutation.sign-up.ts:115</code>、<code>mutation.change-password.ts</code>、<code>mutation.reset-password.ts</code>（只有 <code>@Length(8)</code>）</dd>
   <dt>建議</dt><dd>提高最短長度（admin 至少 12），檢查常見或已外洩的密碼，禁止重複使用最近的密碼；admin 定期檢視帳號。</dd>
+  <dt>狀態</dt><dd>
+    <p>後端密碼政策：<strong>已修正</strong>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/76">digiquick-api#76</a>（已合併到 <code>v2/develop</code>，<code>11e5cb1</code>）。政策檢查、歷史比對與雜湊都在開交易之前完成，argon2 執行時不佔用連線池的連線。規則在 <code>core/account/models/password-policy.ts</code>，依 NIST SP 800-63B，只看長度與黑名單，不強制字元組合，也不定期到期。檢查點是 <code>PasswordChangeService.changePassword</code>（改密碼、重設密碼都經過這裡）與 <code>signUp</code>。系統產生的初始密碼是隨機的，不檢查。</p>
+    <ul>
+      <li><strong>長度</strong>：所有角色至少 12 個字元，以 code point 計算；最多 128 個。原本三個參數上的 <code>@Length(8)</code> 改為 <code>@MaxLength(128)</code>。</li>
+      <li><strong>常見或已外洩</strong>：內建 SecLists（MIT）黑名單，約 5.6 萬筆，不連外，未接 HIBP。也會擋前後加數字或符號（<code>Sunshine2024!!</code>）與 leetspeak（<code>P@ssw0rd…</code>）的變形。另外拒絕可預測的密碼：不同字元少於 5 個、重複片段、連續序列。</li>
+      <li><strong>個人資訊</strong>：不得包含 email、姓名、公司 id 或公司名稱，或 <code>digiquick</code>。</li>
+      <li><strong>禁止重複使用</strong>：不得與目前密碼或最近 5 組密碼相同。<code>PasswordChangeRecords</code> 新增 <code>passwordHash</code>，只保留最近 5 筆，更早的設為 NULL。</li>
+      <li><strong>回應</strong>：新增 GraphQL 錯誤 <code>WeakPasswordError</code>，帶 <code>reasons</code>（<code>TOO_SHORT</code>、<code>COMMON</code>、<code>PREDICTABLE</code>、<code>CONTAINS_PERSONAL_INFO</code>、<code>REUSED</code>）。密碼被拒時不寫入任何資料，重設連結仍可使用。被拒的嘗試記入 security log（H6），不記密碼本身。</li>
+    </ul>
+    <p>需要 migration <code>1789000023000-AddPasswordHistory</code>，啟動時自動執行；沒有新的環境變數。測試：<code>core/account/models/password-policy.spec.ts</code>（不需資料庫），以及 <code>core/account/test/password-policy.integration.spec.ts</code>（Postgres）。</p>
+    <p>尚未處理：</p>
+    <ul>
+      <li>前端（app、admin）顯示 <code>WeakPasswordError</code> 的原因、admin 的密碼規則改為至少 12 個字元，尚未開 PR。現有前端遇到 <code>WeakPasswordError</code> 不會顯示任何訊息，前端 PR 要和 #76 一起發佈到正式環境。</li>
+      <li>既有的弱密碼不會被強制更換。登入時強制改密碼需要客戶端先有對應畫面。</li>
+      <li>admin 定期檢視帳號屬於流程，尚未寫入 handbook。</li>
+    </ul>
+  </dd>
 </dl>
 </div>
 
