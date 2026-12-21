@@ -221,6 +221,24 @@
   <dt>位置</dt><dd><code>core/file-upload/controllers/file-upload.controller.ts:161</code>、<code>:188</code>（程式碼內留有 <code>TODO: file mime type</code>）；<code>common/providers/local-disk.ts</code></dd>
   <dt>現況</dt><dd>任何登入使用者都能上傳任意大小、任意類型的檔案；<code>ENCRYPTED</code> 只是文件可見度的標籤，檔案本身沒有應用層加密；<code>/ipfs/upload</code> 會把檔案永久公開到 IPFS。</dd>
   <dt>建議</dt><dd>設定大小上限與允許的類型（以內容判斷，不只看副檔名），加入病毒掃描；KYC 等敏感文件以 KMS 管理的金鑰加密後存放；限制 IPFS 上傳只用於確定公開的內容，避免個人資料上鏈或上 IPFS。</dd>
+  <dt>狀態</dt><dd>
+    <p>大小與類型限制、IPFS 限制：<strong>已修正</strong>，<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/79">digiquick-api#79</a>（已合併到 <code>v2/develop</code>，<code>4549ec5</code>）。規則在 <code>core/file-upload/models/upload-policy.ts</code>。</p>
+    <ul>
+      <li><strong>大小</strong>：<code>/disk/upload</code>（KYC、資產文件、條款）最多 20 MiB，<code>/ipfs/upload</code> 最多 5 MiB，超過回 413。multer 設定每次只收一個檔案、不收其他欄位；暫存檔一律刪除。驗證身分在 multer 之前執行，未登入的請求不會寫入任何檔案。</li>
+      <li><strong>類型以內容判斷</strong>：讀檔案開頭的 signature。文件只收 PDF、PNG、JPEG、GIF，IPFS 只收 PNG、JPEG、GIF；副檔名也必須與內容相符（HTML、SVG 改名為 <code>.pdf</code> 會被拒），不符回 415。</li>
+      <li><strong>IPFS</strong>：只收圖片，pin 之前移除所有 metadata：JPEG 的 APP 區段只留 JFIF、ICC、Adobe（白名單），EXIF（含 GPS）、XMP、IPTC、註解、MPF 與影像結束後附加的資料（手機附加的深度圖、motion photo 影片）都移除；PNG 的輔助 chunk 也改用白名單；GIF 移除註解與 XMP。不重新編碼像素，旋轉資訊保留。以 1,999 張真實圖片驗證處理前後像素完全相同。</li>
+      <li><strong>移除未使用的端點</strong>：<code>/drive/upload</code>、<code>/s3/upload</code> 沒有任何前端使用，已刪除。</li>
+      <li><strong>Security log（H6）</strong>：新增 <code>FILE_UPLOAD_REFUSED</code>（類型、檔名或圖片被拒）與 <code>FILE_PUBLISHED_TO_IPFS</code>（每次 pin，含 CID）。超過大小的 413 由 multer 直接回應，不記錄。</li>
+    </ul>
+    <p>沒有 migration，也沒有新的環境變數。前端：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/144">digiquick-app#144</a>（<code>143188d</code>）、<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/140">digiquick-admin#140</a>（<code>7ee6436</code>），都已合併到 <code>v2/develop</code>。送出前先檢查大小，API 拒絕時顯示原因；token 圖片欄位不再接受 PDF。前後端可各自發佈。</p>
+    <p>尚未處理：</p>
+    <ul>
+      <li>病毒掃描（建議 ClamAV，掃描失敗時拒絕上傳）：需要在 GKE 與 AWS 部署 clamd。</li>
+      <li>靜態加密（建議以 KMS 管理主金鑰的 envelope encryption，並遷移既有檔案）：需要決定金鑰管理方式。目前 <code>ENCRYPTED</code> 仍只是可見度標籤。</li>
+      <li>token 圖片在使用者選檔時就 pin 到 IPFS，未送出的資產圖片也會永久公開；改為部署資產時才 pin 需要調整前端流程。</li>
+      <li>合法圖片實際 pin 到 Pinata 的流程只有以 mock 測試，需在 dev 上傳一張 token 圖片確認。</li>
+    </ul>
+  </dd>
 </dl>
 </div>
 
