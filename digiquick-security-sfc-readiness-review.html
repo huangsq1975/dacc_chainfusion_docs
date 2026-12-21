@@ -272,6 +272,25 @@
 <dl>
   <dt>位置</dt><dd><code>apps/main/src/configs/apollo.ts</code></dd>
   <dt>建議</dt><dd>加入深度與複雜度上限、批次查詢上限與每個使用者的速率限制，避免資源耗盡與資料大量擷取。</dd>
+  <dt>狀態</dt><dd>
+    <p><strong>已修正</strong>：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/81">digiquick-api#81</a>，已合併到 <code>v2/develop</code>（<code>39a1ee8</code>）。只改 API，前端不需修改。</p>
+    <ul>
+      <li><strong>批次查詢與 APQ 關閉</strong>：<code>allowBatchedHttpRequests: false</code>，一個請求只能帶一個操作，否則回 400 <code>BATCHING_DISABLED</code>；<code>persistedQueries: false</code>，客戶端不能寫入伺服器的查詢快取。兩個前端原本都沒有使用。</li>
+      <li><strong>單一操作的上限</strong>（<code>core/request-limits</code> 的 <code>QueryLimitsPlugin</code>，在驗證之後、任何 resolver 執行之前檢查）：深度 ≤ 12、別名 ≤ 10、最上層欄位 ≤ 10、複雜度 ≤ 500,000。複雜度以欄位數計算，有 <code>limit</code> 參數的欄位以每頁筆數相乘，其他清單乘 10；fragment 只計算一次，避免計算本身被放大。超過時回 400 <code>QUERY_LIMIT_EXCEEDED</code>，並說明是哪一項。內省欄位計入別名、最上層欄位與複雜度，但不計深度，codegen 仍可使用。graphql-ws 訂閱也檢查深度、別名與最上層欄位。</li>
+      <li><strong>每頁筆數</strong>：<code>PaginationArgs.limit</code> 加上 <code>@Max(1000)</code>（等於原本的預設值，前端行為不變）。原本只有下限，<code>limit: 100000000</code> 也會接受。</li>
+      <li><strong>速率限制</strong>：已登入帳號每分鐘 300 次，未登入每個 IP 每分鐘 60 次（滑動一分鐘），超過回 429 與 <code>Retry-After</code>。計數存在 Postgres 新資料表 <code>RateLimitCounters</code>，多個 API instance 共用同一個限制；以資料庫時鐘計算，閒置兩分鐘的計數會刪除。<code>/health</code>、CORS preflight 與 Aegis webhook 不受限制。</li>
+      <li><strong>安全紀錄（H6）</strong>：新增 <code>GRAPHQL_OPERATION_REFUSED</code>、<code>RATE_LIMITED</code> 事件，每個帳號或 IP 每分鐘只記第一次。</li>
+    </ul>
+    <p>上限值的依據：以同一段程式量測兩個前端全部 173 個 GraphQL 操作，分別用各自的預設頁數與每頁 10、25、50、100 筆計算。最深 8，沒有別名，最上層欄位 1，複雜度最高 210,001（admin 的 <code>destinationAddresses</code>，每頁 1000 筆），沒有任何操作超過上限，上限保留兩倍以上的空間。</p>
+    <p>測試：新增 33 個測試。其中整合測試用兩個連線池同時送 80 個請求，計數剛好是 1 到 80。完整測試 673 個通過。另啟動 build 後的 API 實測：同一 IP 第 61 次起回 429；同一帳號從 250 個 IP 同時送 320 次，剛好 300 次通過；過深、過多別名、批次與 APQ 都被拒；WebSocket 訂閱同樣受限。</p>
+    <p>部署注意：</p>
+    <ul>
+      <li>需執行 migration <code>1789000024000-AddRateLimitCounters</code>。沒有新的環境變數。</li>
+      <li>stg、prod 必須設定 <code>TRUST_PROXY</code>（H3 已有）。沒設定時每個請求的 IP 都是負載平衡器的位址，此時不按 IP 限制，未登入的請求不受速率限制（已登入帳號仍受限制），啟動時會記錄警告。</li>
+      <li>每個 API 請求多一次 Postgres upsert（只更新一列）。</li>
+      <li>前端目前把 429 當一般錯誤顯示；依目前的輪詢頻率，正常使用遠低於上限。若要顯示「請稍後再試」，可另外修改前端。</li>
+    </ul>
+  </dd>
 </dl>
 </div>
 
