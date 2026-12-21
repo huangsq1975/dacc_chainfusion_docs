@@ -140,7 +140,7 @@
     數字是 yarn 依依賴路徑計算的通報數，同一套件會重複計算；每一項是否實際可被利用需逐項判斷（例如 Next.js 圖片最佳化的漏洞在 <code>images.unoptimized</code> 下影響較小）。</dd>
   <dt>影響</dt><dd>停止支援的執行環境不再有安全修補，監管檢查與滲透測試一定會指出。</dd>
   <dt>建議</dt><dd>升級到受支援的 Node LTS、NestJS、Apollo Server、TypeORM、Next.js；CI 加入依賴漏洞掃描並對嚴重／高風險擋下合併；建立定期修補流程與 SBOM。</dd>
-  <dt>狀態</dt><dd>分三階段修正。第一階段（API：Node.js 24、不需框架大版本即可修的漏洞、CI 依賴漏洞檢查）修正中：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/72">digiquick-api#72</a>（分支 <code>fix/h4-node24-dependency-vulns</code>），API 正式依賴的獨立漏洞從嚴重 9／高 94 降到嚴重 1／高 2，做法、剩餘項目的評估與測試見 <a href="digiquick-security-h4-node24-dependency-vulns-dev-notes.html">H4 開發文檔</a>。第二階段（NestJS、Apollo Server 4、TypeORM 0.3）與第三階段（兩個前端的 Next.js）尚未開始。</dd>
+  <dt>狀態</dt><dd>分三階段修正。第一階段（API：Node.js 24、不需框架大版本即可修的漏洞、CI 依賴漏洞檢查）修正中：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/72">digiquick-api#72</a>（分支 <code>fix/h4-node24-dependency-vulns</code>），API 正式依賴的獨立漏洞從嚴重 9／高 94 降到嚴重 1／高 2，做法、剩餘項目的評估與測試見 <a href="digiquick-security-h4-node24-dependency-vulns-dev-notes.html">H4 開發文檔</a>。第二階段（NestJS、Apollo Server 4、TypeORM 0.3）與第三階段（兩個前端的 Next.js）尚未開始。兩個前端已加入同樣的依賴漏洞檢查，並先修正不需升級 Next.js 的套件（見 M6）。</dd>
 </dl>
 </div>
 
@@ -299,6 +299,52 @@
 <dl>
   <dt>位置</dt><dd><code>.github/workflows/ci.yml</code>（只建置映像檔，不跑測試、lint、SAST、依賴與密鑰掃描）、<code>main.Dockerfile</code>（完整 <code>node:16</code> 映像、沒有 <code>USER</code>）</dd>
   <dt>建議</dt><dd>CI 跑單元與整合測試、SAST、依賴掃描、密鑰掃描、映像檔掃描；用精簡基底映像並以非 root 使用者執行；保護分支要求審查（目前流程文件已規定人工合併與發布，應以 GitHub 設定強制）。</dd>
+  <dt>狀態</dt><dd>
+    <p><strong>已修正</strong>（分支保護除外）：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/82">digiquick-api#82</a>（<code>9e7f527</code>）、<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/146">digiquick-app#146</a>（<code>0eac323</code>）、<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/142">digiquick-admin#142</a>（<code>bea0041</code>），都已合併到 <code>v2/develop</code>。repo 是 Team 方案的私有 repo，CodeQL 與 GitHub secret scanning 需另購 GitHub Advanced Security，因此改用開源工具。</p>
+    <ul>
+      <li><strong>新的 <code>Checks</code> workflow</strong>（三個 repo，每個 PR 與 <code>v2/develop</code>）：
+        <ul>
+          <li>API：<code>test</code> 以 Postgres 13 service 跑完整 jest，並為每個整合測試套件自動建立資料庫（目前 18 個，762 個測試）。<code>lint</code> 跑 ESLint（不自動修正；錯誤擋下，警告上限 100，只能減少）與 <code>tsc --noEmit</code>。</li>
+          <li>前端：<code>lint</code> 跑 <code>next lint --max-warnings 0</code>（與 pre-commit hook 相同）與 <code>tsc --noEmit</code>。</li>
+          <li><code>secrets</code>：gitleaks 掃描完整 git 歷史。已審核的非秘密發現（範例值、測試用金鑰、空白的設定範例）以 fingerprint 列在 <code>.gitleaksignore</code>，並寫明理由。</li>
+          <li><code>sast</code>：Semgrep（API：typescript、javascript、nodejs、jwt、owasp-top-ten；前端：typescript、javascript、react、nextjs、owasp-top-ten）。PR 只擋新增的發現，完整報告上傳為 artifact。目前三個 repo 都是 0 個發現。</li>
+          <li><code>image</code>：Trivy 掃描 Dockerfile 設定，建置映像後確認 uid 不是 0，再掃描映像中有修正版的 HIGH／CRITICAL 弱點（OS 套件與 <code>node_modules</code>）。例外列在 <code>.trivyignore</code>，附理由與到期日。</li>
+        </ul>
+      </li>
+      <li><strong>依賴掃描</strong>：H4 的 <code>Dependency audit</code>（<code>scripts/audit-check.js</code>，每天也跑）也加入兩個前端。production 相依中的嚴重／高風險通報，若未列在 <code>audit-allowlist.json</code>（每項附理由、到期日最多一年），就會擋下。前端同時修正可在原版本範圍內升級的套件：app 從 22 項降到 11 項（axios 0.36、lodash 4.18.1）；admin 從 39 項降到 14 項（lodash、elliptic、ws、node-fetch、form-data、pbkdf2、sha.js 等）。剩下的 11 項在 Next.js 12，admin 另有 3 項在 WalletConnect v1 底下，都逐項寫明無法觸及的理由，到期日 2027-03-31。</li>
+      <li><strong>Next.js 圖片最佳化端點</strong>：Next.js 12 即使設定 <code>images.unoptimized: true</code>，仍會提供 <code>/_next/image</code>，因此兩個嚴重等級的 RCE（GHSA-2xp9-vwfh-vxw4、GHSA-2464-fhr4-w9xw）原本可以觸及。現在兩個前端設定 <code>images.loader: 'custom'</code>，這個端點回 404，畫面不變。</li>
+      <li><strong>工具與 action 固定版本</strong>：gitleaks、Trivy 下載後驗證 sha256，Semgrep 固定版本；不使用第三方 action，GitHub 官方 action 固定到 commit SHA。</li>
+      <li><strong>映像</strong>：
+        <ul>
+          <li>API：<code>node:24-bookworm-slim</code> 多階段建置，正式相依在獨立階段安裝，大小從 2.73 GB 降到約 695 MB。以 <code>node</code>（uid 1000）執行，<code>main.js</code> 與 <code>node_modules</code> 不可修改，映像中沒有 gcc、git、python。</li>
+          <li>前端：<code>node:18-alpine</code>（Node 18 已於 2025-04 EOL）改為 <code>node:24-alpine</code>，並 <code>apk upgrade</code>。以 <code>node</code> 執行。entrypoint 啟動時要把環境變數寫進建置檔案，所以那些檔案屬於 <code>node</code>；<code>node_modules</code>、<code>public</code> 與 entrypoint 本身不可修改。</li>
+          <li>三個 repo 的 runtime 映像都移除 npm、npx、yarn、corepack（npm 自帶的相依原本帶進 22 個 HIGH）。新增 <code>.dockerignore</code>，建置時不帶入 <code>.git</code>、<code>node_modules</code>、建置產物與本機 env 檔。</li>
+        </ul>
+      </li>
+      <li><strong>API 其他</strong>：本機上傳目錄不可寫入時，API 啟動即失敗，並說明需要的 uid（原本要到第一次上傳才失敗）。<code>secret-box</code>（2FA 金鑰加密）的 AES-GCM 明確要求 16 bytes 的 authentication tag，拒絕被截短的 tag（Semgrep 發現），既有資料不受影響。</li>
+    </ul>
+    <p>測試：三個 repo 在 PR 與合併後的 <code>v2/develop</code> 上，所有檢查都通過，原本建置與推送映像的 <code>ci.yml</code> 也通過。本機啟動三個映像確認：</p>
+    <ul>
+      <li>API：health 200、admin 登入正常、上傳 PDF 後下載內容相同。上傳目錄屬 root 時，啟動失敗並顯示清楚的訊息。listener 正常處理區塊。</li>
+      <li>前端：以 dev 形式的環境變數啟動，entrypoint 正確替換所有佔位值，CSP 正確，<code>/_next/image</code> 回 404。</li>
+      <li>admin：升級後的套件以 ethers 簽訊息與交易，可還原出正確地址；雜湊與 pbkdf2 的已知測試向量正確。</li>
+    </ul>
+    <p>部署注意：</p>
+    <ul>
+      <li>沒有 migration，也沒有新的環境變數。</li>
+      <li>API 的本機上傳 volume 必須讓 uid 1000 可寫入（Kubernetes：<code>securityContext.fsGroup: 1000</code>），否則新版 API pod 無法啟動（舊 pod 會繼續服務）。</li>
+      <li>建議設定 <code>runAsNonRoot: true</code>、<code>allowPrivilegeEscalation: false</code>；API 另可 drop 所有 capabilities。前端不能使用唯讀根檔案系統，因為 entrypoint 啟動時要寫入 app 目錄。</li>
+      <li>映像中已沒有 yarn／npm。若部署設定覆寫容器指令並呼叫它們，會失敗。migration 在 API 啟動時自動執行，不受影響。</li>
+      <li>dev 部署後確認：app 上傳一份文件與一張 IPFS 圖片（axios 升級）；admin 以 MetaMask 完成一次需要簽名的操作（ethers／elliptic 升級）。</li>
+    </ul>
+    <p>尚未處理：</p>
+    <ul>
+      <li><strong>分支保護</strong>：三個 repo 的 <code>v1</code>／<code>v2</code> <code>develop</code>／<code>main</code> 目前都沒有保護，也沒有 ruleset。需要 repo admin 設定：PR 才能合併（審核人數 0）、必須通過上述檢查、禁止 force push 與刪除。</li>
+      <li>gitleaks 在 API 第一個 commit 找到 CircleCI 狀態徽章的 token（2022-01-24 已從 README 移除，仍在 git 歷史中）。若該 CircleCI 專案仍存在，應撤銷這個 token。</li>
+      <li>例外項目會在 2027-03-31 到期，到期後檢查會失敗：前端升級 Next.js 14 以上（H4 第三階段）並移除 WalletConnect v1（M4 後續項目）即可全部移除。</li>
+      <li>SBOM 與定期修補流程尚未建立（H4 建議）。</li>
+    </ul>
+  </dd>
 </dl>
 </div>
 
