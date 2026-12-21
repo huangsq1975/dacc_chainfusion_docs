@@ -247,6 +247,23 @@
 <dl>
   <dt>位置</dt><dd>API 沒有 helmet 或同類中介層；<code>digiquick-app/next.config.js</code>、<code>digiquick-admin/next.config.js</code> 沒有 <code>headers()</code></dd>
   <dt>建議</dt><dd>加上 HSTS、Content-Security-Policy、<code>X-Frame-Options</code>／<code>frame-ancestors</code>（防點擊劫持）、Referrer-Policy、Permissions-Policy；若在 Ingress 統一加，需在文件中寫明並納入測試。</dd>
+  <dt>狀態</dt><dd>
+    <p><strong>已修正</strong>，標頭在應用層設定（不在 Ingress），dev／stg（GKE）與 prod（AWS）使用同一份設定，CSP 直接強制。三個 PR 都已合併到 <code>v2/develop</code>：</p>
+    <ul>
+      <li><strong>API</strong>：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/80">digiquick-api#80</a>（<code>7543adc</code>）。<code>apps/main/src/configs/security-headers.ts</code> 以 helmet 9（沒有任何依賴）在 <code>main.ts</code> 最前面註冊，GraphQL、上傳、下載、webhook、CORS preflight、H2 的拒絕與錯誤回應都帶標頭。API 只回 JSON 與檔案，所以 CSP 為 <code>default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'</code>，只在 <code>NODE_ENV=development</code> 關閉（GraphQL playground）。另有 <code>Cross-Origin-Resource-Policy: same-site</code>、<code>Referrer-Policy: no-referrer</code>，移除 <code>X-Powered-By</code>。以 Chrome 驗證：<code>/files</code> 的 PDF 在此 CSP 下仍正常顯示。</li>
+      <li><strong>前端</strong>：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-app/pull/145">digiquick-app#145</a>（<code>8f24590</code>）、<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-admin/pull/141">digiquick-admin#141</a>（<code>342851e</code>）。<code>next.config.js</code> 的 <code>headers()</code> 套用到每個路徑（<code>security-headers.js</code>，兩個 repo 同一份）。CSP：script 只來自本站（Next.js 12 頁面沒有 inline script），style 另允許 inline（MUI），連線只允許本站、API（https 與 wss）與錢包所需的端點，<code>frame-ancestors 'none'</code>、<code>object-src 'none'</code>。<code>Referrer-Policy: strict-origin-when-cross-origin</code>（重設密碼連結的 token 不帶到其他網站），<code>Permissions-Policy</code> 關閉相機、麥克風、定位、付款、USB。</li>
+      <li><strong>兩邊共同</strong>：HSTS 一年、<code>includeSubDomains</code>，不加 <code>preload</code>；<code>X-Frame-Options: DENY</code>；<code>nosniff</code>。</li>
+    </ul>
+    <p>Docker 映像中的 API 位址是 placeholder，由 <code>entrypoint/main.sh</code> 在容器啟動時取代，標頭也一併取代。實測 Chrome 不會讓 <code>https://</code> 來源涵蓋 <code>wss://</code>，所以 entrypoint 另外把 API 位址的 ws 形式寫進 CSP，GraphQL subscription 才能連線；不需要新的環境變數。沒有 migration。</p>
+    <p>測試：以與 CI 相同的乾淨內容建置兩個前端映像，用 Chrome 以客戶與 admin 身分逐一開啟各 37 頁。唯一的 CSP 違規是依賴 <code>is-generator-function</code> 在 try/catch 中的 <code>Function()</code> 偵測，被擋後會改用其他判斷，不影響功能；subscription 的 WebSocket 與 admin 的 WalletConnect QR 視窗都正常。</p>
+    <p>上線後確認：</p>
+    <ul>
+      <li>Traefik（GKE）與 AWS 入口若也加了同名標頭，回應會出現兩份，需移除 Ingress 上重複的設定。</li>
+      <li>dev 的 API 若以 <code>NODE_ENV=development</code> 執行，就不會帶 CSP；stg、prod 會。</li>
+      <li>之後若新增外部資源（字型 CDN、分析工具、其他 RPC），需同步更新兩個前端 <code>next.config.js</code> 的 <code>EXTRA_SOURCES</code>，否則會被 CSP 擋。</li>
+      <li>另外發現：admin 使用的 WalletConnect v1 公開服務已在 2023 年停止，這條錢包連線本來就無法使用（與 M4 無關，需另外升級）。</li>
+    </ul>
+  </dd>
 </dl>
 </div>
 
