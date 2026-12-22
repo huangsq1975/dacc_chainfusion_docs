@@ -27,6 +27,8 @@
   a { color: var(--accent); }
   code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
     padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow-x: auto; max-width: 860px; }
+  pre code { background: none; padding: 0; overflow-wrap: normal; }
   .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
   table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
   th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
@@ -339,10 +341,58 @@
     </ul>
     <p>尚未處理：</p>
     <ul>
-      <li><strong>分支保護</strong>：三個 repo 的 <code>v1</code>／<code>v2</code> <code>develop</code>／<code>main</code> 目前都沒有保護，也沒有 ruleset。需要 repo admin 設定：PR 才能合併（審核人數 0）、必須通過上述檢查、禁止 force push 與刪除。</li>
+      <li><strong>分支保護</strong>：三個 repo 的 <code>v1</code>／<code>v2</code> <code>develop</code>／<code>main</code> 目前都沒有保護，也沒有 ruleset（2026-12-22 確認）。需要 repo admin 設定：PR 才能合併（審核人數 0）、必須通過上述檢查、禁止 force push 與刪除。步驟見下方〈給 admin 的分支保護設定步驟〉。</li>
       <li>gitleaks 在 API 第一個 commit 找到 CircleCI 狀態徽章的 token（2022-01-24 已從 README 移除，仍在 git 歷史中）。若該 CircleCI 專案仍存在，應撤銷這個 token。</li>
       <li>例外項目會在 2027-03-31 到期，到期後檢查會失敗：前端升級 Next.js 14 以上（H4 第三階段）並移除 WalletConnect v1（M4 後續項目）即可全部移除。</li>
       <li>SBOM 與定期修補流程尚未建立（H4 建議）。</li>
+    </ul>
+    <p id="m6-branch-protection"><strong>給 admin 的分支保護設定步驟</strong>（需要三個 repo 的 admin 權限；一般開發者帳號沒有）：</p>
+    <p>每個 repo 建兩個 ruleset：</p>
+    <div class="table-wrap"><table>
+      <tr><th>Ruleset</th><th>分支</th><th>規則</th></tr>
+      <tr><td><code>v2 develop/main</code></td><td><code>v2/develop</code>、<code>v2/main</code></td><td>禁止刪除、禁止 force push、必須經 PR 合併（審核人數 0）、必須通過檢查：API 為 <code>test</code>、<code>lint</code>、<code>secrets</code>、<code>sast</code>、<code>image</code>、<code>audit</code>；app、admin 為 <code>lint</code>、<code>secrets</code>、<code>sast</code>、<code>image</code>、<code>audit</code>。檢查來源限定 GitHub Actions（app id 15368），其他 app 或 commit status 不能冒充。</td></tr>
+      <tr><td><code>v1 develop/main</code></td><td><code>v1/develop</code>、<code>v1/main</code></td><td>禁止刪除、禁止 force push、必須經 PR 合併（審核人數 0）。不要求檢查：<code>v1</code> 分支上只有 <code>ci.yml</code>，沒有 Checks 與 Dependency audit workflow，要求檢查會讓 v1 的 PR 永遠無法合併。</td></tr>
+    </table></div>
+    <p>以 gh CLI 一次建立（admin 登入 gh 後執行；需要 <code>jq</code>。重複執行會建出重複的 ruleset，先以 <code>gh api repos/$OWNER/$REPO/rulesets</code> 確認目前沒有）：</p>
+    <pre><code>OWNER=DigitalAssetClearingServiceLimited
+
+# $1 ruleset 名稱  $2 分支（JSON 陣列）  $3 必須通過的檢查（空白分隔，空字串表示不要求）
+ruleset() {
+  jq -n --arg name "$1" --argjson refs "$2" --arg checks "$3" '{
+    name: $name, target: "branch", enforcement: "active",
+    conditions: {ref_name: {include: $refs, exclude: []}},
+    rules: ([
+      {type: "deletion"},
+      {type: "non_fast_forward"},
+      {type: "pull_request", parameters: {
+        required_approving_review_count: 0, dismiss_stale_reviews_on_push: false,
+        require_code_owner_review: false, require_last_push_approval: false,
+        required_review_thread_resolution: false}}
+    ] + (if $checks == "" then [] else [{type: "required_status_checks", parameters: {
+        strict_required_status_checks_policy: false,
+        required_status_checks: ($checks | split(" ") | map({context: ., integration_id: 15368}))}}] end))}'
+}
+
+for REPO in digiquick-api digiquick-app digiquick-admin; do
+  CHECKS='lint secrets sast image audit'
+  [ "$REPO" = digiquick-api ] &amp;&amp; CHECKS="test $CHECKS"
+  ruleset 'v2 develop/main' '["refs/heads/v2/develop","refs/heads/v2/main"]' "$CHECKS" \
+    | gh api -X POST "repos/$OWNER/$REPO/rulesets" --input -
+  ruleset 'v1 develop/main' '["refs/heads/v1/develop","refs/heads/v1/main"]' '' \
+    | gh api -X POST "repos/$OWNER/$REPO/rulesets" --input -
+done</code></pre>
+    <p>也可在網頁上設定：repo 的 Settings → Rules → Rulesets → New branch ruleset，Enforcement 選 Active，Target branches 加入上表的分支，勾選 Restrict deletions、Block force pushes、Require a pull request before merging（Required approvals 0），v2 另勾 Require status checks to pass 並加入上表的檢查（來源選 GitHub Actions）。Bypass list 留空。</p>
+    <p>設定後確認：</p>
+    <ul>
+      <li><code>gh api repos/$OWNER/$REPO/rules/branches/v2/develop</code> 列出四條規則（v1 分支三條）。</li>
+      <li>直接 <code>git push</code> 到 <code>v2/develop</code> 被拒；開一個 PR，檢查全部通過前 Merge 按鈕不可用。</li>
+    </ul>
+    <p>對現有流程的影響：</p>
+    <ul>
+      <li>符合 engineering-handbook 的規定：<code>develop</code> 與 <code>main</code> 一律透過 PR，不直接 push。發佈仍是 <code>develop</code> → <code>main</code> 的 PR，以 Create a merge commit 合併；ruleset 不限制合併方式。</li>
+      <li><code>v2/main</code> 目前只有 <code>ci.yml</code>，但發佈 PR 以合併結果執行 workflow，會帶入 <code>v2/develop</code> 的 Checks，因此可以通過。</li>
+      <li>ruleset 只管分支，不影響在 <code>main</code> 打版本 tag。</li>
+      <li>若有人或自動化工具習慣直接 push 到這些分支，設定後會被拒絕，需改為 PR。緊急情況由 admin 暫時把 ruleset 改為 Disabled，事後改回。</li>
     </ul>
   </dd>
 </dl>
