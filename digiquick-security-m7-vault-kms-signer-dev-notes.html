@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiQuick 安全修正 M7：冷錢包簽章金鑰改用 KMS 開發文檔</title>
+<style>
+  :root {
+    --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa;
+    --ok: #1a7f37; --ok-bg: #dafbe1; --warn: #9a6700; --warn-bg: #fff8c5; --bad: #cf222e; --bad-bg: #ffebe9;
+    --mid: #bc4c00; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23;
+      --ok: #3fb950; --ok-bg: #12261e; --warn: #d29922; --warn-bg: #272115; --bad: #f85149; --bad-bg: #2d1214;
+      --mid: #db6d28; --accent: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 26px; line-height: 1.35; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { max-width: 860px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  .table-wrap { overflow-x: auto; margin: 10px 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--ok); font-weight: 600; } .no { color: var(--bad); font-weight: 600; }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .summary { border-left: 4px solid var(--ok); background: var(--ok-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>DigiQuick 安全修正 M7：冷錢包簽章金鑰改用 KMS 開發文檔</h1>
+<p class="meta">2026-12-22 · 對應 <a href="digiquick-security-sfc-readiness-review.html">安全審查與 SFC 牌照準備差距分析</a> 的「中 M7」 · <a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/83">digiquick-api#83</a>（分支 <code>fix/m7-vault-kms-signer</code>，自 <code>origin/v2/develop</code> <code>9e7f527</code>）</p>
+
+<div class="summary"><strong>結論：</strong>冷錢包 Open API 的請求改由 KMS 簽章：prod（AWS 香港）用 AWS KMS，dev／stg（GKE）用 Cloud KMS（HSM）。程式只把 SHA-256 digest 送到 KMS，私鑰不離開 KMS，容器與環境變數裡都沒有私鑰。啟動時檢查金鑰是否就是登記給 Aegis 的那一把，每個簽章送出前也先驗證。正式環境不能再用環境變數裡的 PEM 私鑰。listener 每天檢查憑證到期日，剩 30、7、1 天時寄信給 admin。程式已完成並測試；KMS 金鑰、IAM 權限與向 Aegis 登記新公鑰需要有權限的人執行（第 5 節）。</div>
+
+<h2>1. 問題</h2>
+<ul>
+  <li>簽章私鑰以 <code>AEGIS_VAULT_PRIVATE_KEY_PEM</code> 載入（main 與 listener）。這把金鑰可代表 DigiQuick 向 Aegis 發出所有營運請求：開戶、建錢包、部署、mint、burn、白名單、提領。</li>
+  <li>容器被入侵、環境變數或 Secrets Manager 的值外洩時，私鑰可以被複製，之後從任何地方冒用，直到發現並請 Aegis 撤銷。</li>
+  <li>沒有輪換與撤銷流程；憑證最長一年到期（指南 §2），到期後所有冷錢包操作都會被拒，目前沒有提醒。</li>
+</ul>
+
+<h2>2. 做法</h2>
+<h3>2.1 簽章來源</h3>
+<div class="table-wrap"><table>
+<tr><th><code>AEGIS_VAULT_SIGNER</code></th><th>用在</th><th>金鑰與演算法</th><th>憑證</th></tr>
+<tr><td><code>aws-kms</code></td><td>prod（AWS 香港 <code>ap-east-1</code>）</td><td>KeySpec <code>RSA_3072</code>、KeyUsage <code>SIGN_VERIFY</code>；<code>Sign</code> 用 <code>MessageType: DIGEST</code>、<code>RSASSA_PSS_SHA_256</code></td><td>SDK 預設憑證鏈（IRSA 或 ECS task role）。不要用放在環境變數的 access key，否則只是把秘密換了一個地方。</td></tr>
+<tr><td><code>gcp-kms</code></td><td>dev、stg（GKE）</td><td>purpose <code>ASYMMETRIC_SIGN</code>、algorithm <code>RSA_SIGN_PSS_3072_SHA256</code>、protection level <code>HSM</code>；<code>asymmetricSign</code> 只送 digest</td><td>Application Default Credentials（GKE Workload Identity）</td></tr>
+<tr><td><code>pem</code>（預設）</td><td>本機開發、mock server</td><td><code>AEGIS_VAULT_PRIVATE_KEY_PEM</code></td><td>—；<code>NODE_ENV=production</code> 時拒絕啟動</td></tr>
+</table></div>
+<p>指南 §3.2 要求 RSA-PSS、SHA-256、MGF1 SHA-256、salt 32 bytes。AWS KMS 的 <code>RSASSA_PSS_SHA_256</code> 與 Cloud KMS 的 <code>RSA_SIGN_PSS_*_SHA256</code> 都以 SHA-256 做 MGF1、salt 長度等於 digest 長度（32 bytes），所以簽出的格式相同，Aegis 端不用改。程式仍在本機驗證每個簽章（見 2.2），算法若有出入會在啟動時發現，不會送出 Aegis 驗不過的請求。</p>
+
+<h3>2.2 檢查</h3>
+<ul>
+  <li><strong>啟動時</strong>（main、listener 的 <code>VaultApiClient.onModuleInit</code>）：從 KMS 取公鑰，確認是 RSA（<code>rsaEncryption</code>，不是 RSA-PSS 專用金鑰）且長度為 2048／3072／4096（指南 §2）；計算 SPKI DER 的 SHA-256，必須等於 <code>AEGIS_VAULT_PUBLIC_KEY_SHA256</code>；簽一段固定文字並用公鑰驗證。不符合就拒絕啟動，訊息寫明原因。KMS 暫時連不上（網路、限流、權限）只記錯誤，app 照常啟動，第一個冷錢包請求前再檢查。成功時 log 寫出使用的金鑰與指紋。</li>
+  <li><strong>每個請求</strong>：KMS 回傳的簽章先用公鑰驗證才送出。KMS 呼叫失敗或簽章驗不過時不送出，丟 <code>VaultTransportError</code>，訊息含「not sent, signing failed」。這與連線錯誤的處理相同：佇列中的請求依退避時間重試，用同一個 <code>referenceId</code> 重送是安全的。</li>
+  <li><strong>金鑰不對</strong>（指紋、類型或算法不符）丟 <code>VaultSigningKeyError</code>，繼承 <code>VaultNotConfiguredError</code>：佇列中的請求維持原狀、不消耗重試次數，直到修正設定並重新部署。</li>
+  <li><strong>設定</strong>：<code>AEGIS_VAULT_SIGNER</code> 是 KMS 時，若 <code>AEGIS_VAULT_PRIVATE_KEY_PEM</code> 仍有值就拒絕啟動，避免不用的私鑰留在環境裡。正式環境必須設定 <code>AEGIS_VAULT_PUBLIC_KEY_SHA256</code>。Cloud KMS 必須指定到 key version（<code>…/cryptoKeyVersions/N</code>），換版本是明確的設定變更。</li>
+</ul>
+
+<h3>2.3 憑證到期檢查</h3>
+<p>listener 啟動時與每天 01:00（<code>VAULT_CREDENTIAL_CHECK_CRON_TIME</code>）呼叫 <code>GET /v1/me</code>，記錄憑證名稱、到期日、剩餘天數與 scope。剩 30、7、1 天時建立 admin 通知 <code>VAULT_CREDENTIAL_EXPIRING</code>（寄到 <code>ADMIN_EMAIL_ADDRESS</code>，每個階段一封）。<code>/v1/me</code> 被拒時記錯誤並列出可能原因（憑證過期或被撤銷、金鑰不對、來源 IP 不在白名單）。這也讓每次部署後能從 log 確認 API key、金鑰與 IP 都被 Aegis 接受。</p>
+
+<h2>3. 修改內容（digiquick-api）</h2>
+<div class="table-wrap"><table>
+<tr><th>檔案</th><th>修改</th></tr>
+<tr><td><code>core/vault/services/request-signers.ts</code>（新）</td><td><code>PemSigningKey</code>、<code>AwsKmsSigningKey</code>、<code>GcpKmsSigningKey</code>；<code>VaultRequestSigner</code> 負責啟動檢查（只檢查一次；連不上下次再試，金鑰不對則一直拒絕）與每個簽章的驗證。</td></tr>
+<tr><td><code>core/vault/models/vault-config.ts</code></td><td><code>VaultConfig.privateKeyPem</code> 改為 <code>signer</code>（pem／aws-kms／gcp-kms 與指紋）；解析新的環境變數與正式環境規則。</td></tr>
+<tr><td><code>core/vault/services/vault-signer.ts</code></td><td><code>signRequest</code> 改為 async，接受 signer；string-to-sign 與 request target 不變。</td></tr>
+<tr><td><code>core/vault/services/vault-api-client.ts</code></td><td>建立 signer、啟動檢查、簽章失敗的錯誤分類（<code>VaultSigningKeyError</code>、<code>VaultTransportError</code>）。</td></tr>
+<tr><td><code>core/vault/services/cron-vault-credential-check.ts</code>、<code>cron-vault-credential-check.module.ts</code>（新）</td><td>憑證到期檢查，只在 listener。</td></tr>
+<tr><td><code>core/notification/models/notification*.ts</code></td><td>新通知類型 <code>VAULT_CREDENTIAL_EXPIRING</code> 與 admin 信件內容。</td></tr>
+<tr><td><code>apps/main</code>、<code>apps/listener</code> 的 <code>envs.ts</code>、<code>global-providers.ts</code>；listener 的 <code>app.module.ts</code>、<code>register-cron-jobs.ts</code>；<code>README.md</code></td><td>新環境變數、傳入 <code>NODE_ENV</code>、註冊 cron。</td></tr>
+<tr><td><code>package.json</code></td><td>新增 <code>@aws-sdk/client-kms</code>。Cloud KMS 用既有的 <code>googleapis</code>（<code>cloudkms</code> v1）。依賴漏洞檢查通過。</td></tr>
+<tr><td><code>core/vault/test/fake-kms.ts</code>（新）與測試</td><td>見第 6 節。</td></tr>
+</table></div>
+
+<h2>4. 環境變數</h2>
+<div class="table-wrap"><table>
+<tr><th>變數</th><th>app</th><th>說明</th></tr>
+<tr><td><code>AEGIS_VAULT_SIGNER</code></td><td>main、listener</td><td><code>pem</code>（預設）、<code>aws-kms</code>、<code>gcp-kms</code></td></tr>
+<tr><td><code>AEGIS_VAULT_KMS_KEY_ID</code></td><td>main、listener</td><td>aws-kms：key ARN（建議用 key ARN 而不是 alias，換金鑰才會是明確的部署；region 取自 ARN，否則用 <code>AWS_REGION</code>）。gcp-kms：<code>projects/…/locations/…/keyRings/…/cryptoKeys/…/cryptoKeyVersions/N</code></td></tr>
+<tr><td><code>AEGIS_VAULT_PUBLIC_KEY_SHA256</code></td><td>main、listener</td><td>登記給 Aegis 的公鑰 SPKI DER 的 SHA-256（hex，大小寫皆可）；production 必填</td></tr>
+<tr><td><code>AEGIS_VAULT_PRIVATE_KEY_PEM</code></td><td>main、listener</td><td>只在 <code>pem</code> 時使用；KMS 時必須移除</td></tr>
+<tr><td><code>VAULT_CREDENTIAL_CHECK_CRON_TIME</code></td><td>listener</td><td>預設 <code>0 0 1 * * *</code></td></tr>
+</table></div>
+<p>沒有 migration。不設新變數時行為與現在相同（<code>pem</code>），只有 prod 會拒絕 <code>pem</code>，所以 <strong>prod 部署這個版本前必須先完成第 5 節</strong>（目前 prod 尚未啟用冷錢包整合時不受影響：三個主要變數都沒設時整合關閉）。</p>
+
+<h2>5. 部署與金鑰作業</h2>
+<div class="note">以下需要 AWS／GCP 的管理權限，以及 Aegis 兩位主管核准新憑證（指南 §2），由有權限的人執行。每個環境各自一把金鑰、一組憑證，不共用。</div>
+
+<h3>5.1 prod：建立 AWS KMS 金鑰</h3>
+<pre><code>REGION=ap-east-1
+KEY_ARN=$(aws kms create-key --region $REGION --key-spec RSA_3072 --key-usage SIGN_VERIFY \
+  --description "DigiQuick cold-wallet Open API signing (prod)" --query KeyMetadata.Arn --output text)
+aws kms create-alias --region $REGION --alias-name alias/dq-vault-signing-prod --target-key-id $KEY_ARN
+
+# 公鑰（rsaEncryption 的 SPKI PEM）與指紋
+aws kms get-public-key --region $REGION --key-id $KEY_ARN --query PublicKey --output text \
+  | base64 -d &gt; dq-vault-prod.der
+openssl pkey -pubin -inform DER -in dq-vault-prod.der -out dq-vault-prod.pem
+openssl asn1parse -in dq-vault-prod.pem | grep rsaEncryption      # 必須有這一行
+openssl pkey -pubin -in dq-vault-prod.pem -outform DER | openssl dgst -sha256</code></pre>
+<p>API pod 的 IAM role（IRSA 或 task role）只給這把金鑰的兩個權限，並限定算法：</p>
+<pre><code>{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "kms:GetPublicKey", "Resource": "&lt;KEY_ARN&gt;" },
+    { "Effect": "Allow", "Action": "kms:Sign", "Resource": "&lt;KEY_ARN&gt;",
+      "Condition": { "StringEquals": { "kms:SigningAlgorithm": "RSASSA_PSS_SHA_256" } } }
+  ]
+}</code></pre>
+<p>key policy 只讓這個 role 簽章，管理權限（停用、排程刪除、改 policy）給另一個人員角色，API 的 role 不能管理金鑰。</p>
+
+<h3>5.2 dev／stg：建立 Cloud KMS 金鑰</h3>
+<pre><code>PROJECT=&lt;project&gt;; LOCATION=&lt;與叢集同區、支援 HSM 的 location&gt;; ENV=dev
+gcloud kms keyrings create dq-vault --project $PROJECT --location $LOCATION
+gcloud kms keys create vault-signing-$ENV --project $PROJECT --location $LOCATION --keyring dq-vault \
+  --purpose asymmetric-signing --default-algorithm rsa-sign-pss-3072-sha256 --protection-level hsm
+gcloud kms keys versions get-public-key 1 --project $PROJECT --location $LOCATION \
+  --keyring dq-vault --key vault-signing-$ENV --output-file dq-vault-$ENV.pem
+openssl asn1parse -in dq-vault-$ENV.pem | grep rsaEncryption
+openssl pkey -pubin -in dq-vault-$ENV.pem -outform DER | openssl dgst -sha256
+
+# API 的 Kubernetes service account 以 Workload Identity 對應到一個 GSA，只給這把金鑰的簽章權限
+gcloud kms keys add-iam-policy-binding vault-signing-$ENV --project $PROJECT --location $LOCATION \
+  --keyring dq-vault --member serviceAccount:&lt;GSA&gt; --role roles/cloudkms.signerVerifier</code></pre>
+<p>Cloud KMS 的 Data Access 稽核紀錄預設關閉，要另外開啟 Cloud KMS 的 <code>DATA_READ</code>／<code>DATA_WRITE</code>，簽章紀錄才會出現在 Cloud Audit Logs（見 5.6）。</p>
+
+<h3>5.3 向 Aegis 登記</h3>
+<ul>
+  <li>交給 Aegis：公鑰 PEM（指南 §2 的選項 A）、指紋、需要的 scope（只給目前用得到的；<code>CMTAT_WRITE</code>、<code>WITHDRAWAL_WRITE</code> 等 Step 4 上線再加）、該環境的固定對外 IP（GKE：Cloud NAT 的靜態 IP；AWS：NAT Gateway 的 Elastic IP）。</li>
+  <li>Aegis 核發 API key（兩位主管核准後生效）。webhook secret 若要換，另外說明。</li>
+  <li>詢問並約定每日額度（指南的 <code>EXCEEDS_DAILY_LIMIT</code>）：每個憑證每天 mint、burn、提領的數量或次數上限。</li>
+</ul>
+
+<h3>5.4 切換</h3>
+<ol>
+  <li>main 與 listener 設定 <code>AEGIS_VAULT_API_KEY</code>（新）、<code>AEGIS_VAULT_SIGNER</code>、<code>AEGIS_VAULT_KMS_KEY_ID</code>、<code>AEGIS_VAULT_PUBLIC_KEY_SHA256</code>，並從 secret 中<strong>刪除</strong> <code>AEGIS_VAULT_PRIVATE_KEY_PEM</code>。</li>
+  <li>部署。確認兩個 app 的 log 有 <code>Cold-wallet requests are signed with … (public key SHA-256 …)</code>，listener 有 <code>Cold-wallet credential … expires …</code>。設定錯時新 pod 起不來，舊 pod 繼續服務。</li>
+  <li>在後台完成一筆會送到 Aegis 的操作（dev 可用建錢包或登記外部地址），確認被受理。</li>
+  <li>請 Aegis 撤銷舊憑證；舊的 PEM 私鑰檔從保管處銷毀。</li>
+</ol>
+
+<h3>5.5 輪換與撤銷</h3>
+<div class="table-wrap"><table>
+<tr><th>情況</th><th>步驟</th></tr>
+<tr><td>定期輪換（至少每年，憑證到期前；收到 30 天提醒時開始）</td><td>建新金鑰（AWS：新 key；GCP：同一把 key 建新 version）→ 取公鑰與指紋 → Aegis 核發新憑證 → 依 5.4 切換（API key、key id、指紋一起換）→ 確認 <code>/v1/me</code> 正常 → 請 Aegis 撤銷舊憑證（已過期未撤銷的也佔三組名額之一）→ 停用舊金鑰，確認沒有影響後排程刪除（AWS 等待期 7–30 天；GCP 停用後 destroy）。</td></tr>
+<tr><td>懷疑外洩或容器被入侵</td><td>1. 立即停用金鑰（<code>aws kms disable-key</code>／<code>gcloud kms keys versions disable</code>），所有簽章立刻失敗，請求不會送出，佇列中的請求保留並等待重試。2. 聯絡 Aegis 撤銷憑證。3. 從 CloudTrail／Cloud Audit Logs 查停用前的 <code>Sign</code> 呼叫，對照 Aegis 的請求紀錄（<code>GET /v1/requests</code>）找出不是 DigiQuick 送出的請求。4. 依定期輪換步驟換新金鑰後恢復。</td></tr>
+</table></div>
+<p>Aegis 的聯絡窗口、預期回應時間與撤銷確認方式，需要與 Aegis 約定後補在這裡。</p>
+
+<h3>5.6 監控</h3>
+<ul>
+  <li>每次簽章都在 KMS 留紀錄（AWS CloudTrail 的 <code>Sign</code>；GCP 開啟 Data Access 稽核後的 <code>AsymmetricSign</code>）。建議告警：簽章次數異常增加、呼叫者不是 API 的 role／GSA、來源不是叢集。</li>
+  <li>應用程式 log：<code>Signing … failed</code>、<code>Cold-wallet signing key</code>、<code>GET /v1/me →</code> 的錯誤，與既有冷錢包告警一起送 Grafana／prod 的日誌平台。</li>
+</ul>
+
+<h2>6. 測試</h2>
+<ul>
+  <li>新增 35 個測試（762 → 797）：設定解析與正式環境規則；PEM、AWS KMS、Cloud KMS 三種來源都簽出 Aegis 驗得過的簽章；指紋不符、RSA-PSS 專用金鑰、1024 bits、salt 長度不對、KMS 金鑰用途或算法不對時拒絕；KMS 連不上時不送出、恢復後自動重試；只檢查一次金鑰；client 的錯誤分類；憑證到期的階段與通知去重鍵。</li>
+  <li>假的 AWS KMS 與 Cloud KMS（<code>core/vault/test/fake-kms.ts</code>）和真的一樣只收到 digest，以 RFC 8017 的 EMSA-PSS 編碼加原始 RSA 運算簽章，所以只有 digest 流程正確時簽章才驗得過。整合測試中，mock server（真的驗章）接受經由兩者簽章、含中文 query 與 body 的請求，憑證檢查也經由 KMS 讀到 <code>/v1/me</code>。</li>
+  <li>本機完整 jest（含 Postgres 與 mock server 整合測試）71 個套件、797 個測試通過；<code>yarn lint:ci</code>（0 錯誤，警告數未增加）、<code>tsc --noEmit</code>、<code>yarn build main</code>、<code>yarn build listener</code> 通過。</li>
+  <li><strong>尚未用真的 AWS KMS／Cloud KMS 測試</strong>（沒有可用的帳號與金鑰）。dev 建好金鑰後，啟動檢查會實際簽一次並驗證，log 會顯示結果；再對 Aegis dev 打 <code>/v1/me</code> 確認。</li>
+</ul>
+
+<h2>7. 尚未處理</h2>
+<ul>
+  <li>KMS 金鑰、IAM／Workload Identity、固定對外 IP、Aegis 新憑證：第 5 節，需要有權限的人執行。</li>
+  <li>與 Aegis 約定每日額度、IP 白名單更新、撤銷聯絡流程。</li>
+  <li>KMS 只能防止私鑰被複製帶走；容器被入侵期間，攻擊者仍可透過 API 的權限呼叫 KMS 簽章。這段期間靠 Aegis 端的 IP 白名單、每日額度、Aegis 審核，以及 5.6 的監控縮小影響。</li>
+  <li>只讓 listener 持有簽章權限（main 的條款上傳改由 listener 送出）可以再縮小範圍，改動較大，未在本次處理。</li>
+  <li>webhook secret（<code>AEGIS_VAULT_WEBHOOK_SECRET</code>）仍以環境變數載入；它只用來驗證收到的 webhook，不能發出請求，不在本項範圍。</li>
+</ul>
+
+<footer>由 Claude Code 依程式碼修改與實際測試結果撰寫。檔案位置以 digiquick-api 分支 <code>fix/m7-vault-kms-signer</code> 為準。</footer>
+
+</main>
+</body>
+</html>

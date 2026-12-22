@@ -354,6 +354,7 @@
   <dt>位置</dt><dd><code>apps/main/src/envs.ts:119</code>、<code>apps/listener/src/envs.ts:88</code>（<code>AEGIS_VAULT_PRIVATE_KEY_PEM</code>，部署時來自 Secrets Manager）</dd>
   <dt>影響</dt><dd>這把金鑰可代表 DigiQuick 向 Aegis 發出所有營運請求（部署、mint、burn、白名單）。容器被入侵或環境變數外洩即可冒用。</dd>
   <dt>建議</dt><dd>改用雲端 KMS／HSM 簽章（私鑰不離開 HSM）；訂定輪換週期與撤銷流程；與 Aegis 約定 IP 白名單與每日額度等額外控制。</dd>
+  <dt>狀態</dt><dd>程式修正中：<a href="https://github.com/DigitalAssetClearingServiceLimited/digiquick-api/pull/83">digiquick-api#83</a>（分支 <code>fix/m7-vault-kms-signer</code>）。請求改由 KMS 簽章（prod 用 AWS KMS，dev／stg 用 Cloud KMS HSM），只送 digest，私鑰不離開 KMS；啟動時核對金鑰指紋並試簽，每個簽章送出前先驗證；正式環境不接受環境變數裡的 PEM 私鑰；listener 每天檢查憑證，到期前 30、7、1 天通知 admin。建立金鑰、IAM 權限、固定對外 IP、向 Aegis 登記新公鑰，以及輪換與緊急撤銷步驟，見 <a href="digiquick-security-m7-vault-kms-signer-dev-notes.html">M7 開發文檔</a>。尚未處理：金鑰與權限需要有權限的人建立（prod 部署這個版本前必須完成）；與 Aegis 約定每日額度、IP 白名單與撤銷聯絡流程。</dd>
 </dl>
 </div>
 
